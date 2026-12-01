@@ -51,6 +51,16 @@ textarea{min-height:80px}
 th.sortable{cursor:pointer;user-select:none}
 th.sortable:hover{color:var(--text,inherit)}
 th .arr{font-size:10px}
+/* Dave 12/1: on the Computers table the sorted column must be obvious - accent colour, underline, big arrow */
+th.sortable.on{color:var(--accent);box-shadow:inset 0 -3px 0 var(--accent)}
+th.sortable.on .arr{font-size:13px}
+th.sortable .arr.hint{opacity:.35}
+.grp-nav{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 6px}
+.grp-nav a{font-size:12px;text-decoration:none;color:var(--ink);border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:3px 10px}
+.grp-nav a:hover{border-color:var(--accent)}
+.grp-head{display:flex;align-items:baseline;gap:10px;margin:22px 0 8px;padding:8px 12px;border-left:4px solid var(--accent);background:var(--panel);border-radius:6px;scroll-margin-top:calc(var(--hdr,60px) + 170px)}
+.grp-head h3{margin:0;font-size:16px}
+.grp-head .n{font-weight:700;color:var(--accent)}
 .mapcell{display:inline-flex;align-items:center;gap:8px}
 input.ord{width:56px;padding:3px 6px;text-align:center}
 .sw{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:999px;padding:3px 10px 3px 4px;font:inherit;font-size:12px;cursor:pointer}
@@ -526,8 +536,20 @@ function renderComputers(){
   const live = S.clients.filter(c=>c.status==="active")
     .flatMap(c=>PILOT_CLIENTS_OF[c.client_display_name] ? PILOT_CLIENTS_OF[c.client_display_name].map(p=>Object.assign(viewOf(c,p), {client_display_name:p})) : [c]);
   const t = CM.q.toLowerCase();
+  /* Dave 12/1: every column sorts by clicking its header; click again to reverse. Default is A to Z by client
+     (Dave 11/24). Blanks (no next audit, no computer) always go to the bottom, in either direction. */
+  const byName = (a,b)=>a.client_display_name.localeCompare(b.client_display_name, "en", {sensitivity:"base"});
+  const CM_KEY = {client: c=>c.client_display_name.toLowerCase(), next: c=>c.next_due_date||"",
+    robot: c=>partOf(c) ? "" : c.map_enabled ? "0" : "1", machine: c=>partOf(c) ? "" : shortName(c.map_machine||"").toLowerCase()};
+  const sk = CM.sort || {k:"client", dir:1}, keyOf = CM_KEY[sk.k] || CM_KEY.client;
   const rows = live.filter(c=>!t || c.client_display_name.toLowerCase().includes(t))
-    .sort((a,b)=>a.client_display_name.localeCompare(b.client_display_name, "en", {sensitivity:"base"}));   // Dave 11/24: A to Z
+    .sort((a,b)=>{ const x = keyOf(a), y = keyOf(b);
+      if (x===y) return byName(a,b);
+      if (!x) return 1; if (!y) return -1;
+      return x.localeCompare(y, "en", {numeric:true, sensitivity:"base"})*sk.dir; });   // BMX4 before BMX14
+  const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"]];
+  const arrow = k => sk.k===k ? (sk.dir>0?" ▲":" ▼") : " ↕";
+  const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"]};
   const card = m => {
     const on = Date.now()-new Date(m.last_checkin) <= MACHINE_FRESH;
     const ver = (/robot (?:source \(published )?([\d.-]+)/.exec(m.agent_version||"")||[])[1] || "—";
@@ -576,8 +598,10 @@ function renderComputers(){
     <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px">${ms.map(card).join("") || '<span class="muted">No robot computer has checked in yet.</span>'}</div>
     <div class="bar"><input id="cmq" placeholder="Find a client" value="${esc(CM.q)}" style="max-width:280px">
       <span class="muted small">Click a computer to choose who maps the client. The switch turns the robot on or off for that client.</span></div>
-    <div class="tablewrap"><table style="min-width:760px"><thead><tr><th>Client</th><th>Next audit</th><th>Robot</th><th>Mapped on</th></tr></thead>
+    <div class="tablewrap"><table style="min-width:760px"><thead><tr>${cols.map(([k,l])=>`<th class="sortable ${sk.k===k?"on":""}" data-cs="${k}" aria-sort="${sk.k===k?(sk.dir>0?"ascending":"descending"):"none"}" title="${sk.k===k?"Sorted "+tip[k][sk.dir>0?0:1]+" - click to reverse":"Click to sort by "+l.toLowerCase()}">${l}<span class="arr ${sk.k===k?"":"hint"}">${arrow(k)}</span></th>`).join("")}</tr></thead>
       <tbody>${rows.map(row).join("") || '<tr><td colspan="4" class="muted">No clients.</td></tr>'}</tbody></table></div>`;
+  document.querySelectorAll("[data-cs]").forEach(th=>th.onclick=()=>{
+    const k = th.dataset.cs; CM.sort = {k, dir: sk.k===k ? -sk.dir : 1}; renderComputers(); });
   document.querySelectorAll("[data-open-m]").forEach(b=>b.onclick=()=>{ CM.machine = b.dataset.openM; CM.day = addDays(todayISO(),1); renderMachineOrder(); window.scrollTo(0,0); });
   const q = $("#cmq"); q.oninput = ()=>{ CM.q = q.value; const pos = q.selectionStart; renderComputers(); const n=$("#cmq"); n.focus(); n.setSelectionRange(pos,pos); };
   const rowOf = b => live.find(x=>x.id===b.dataset.c && (x._pilot||"")===(b.dataset.p||""));
@@ -1418,15 +1442,68 @@ async function writeNow(cl, c, btn){
     if (!writeJob(cl, c.audit) || Date.now()-t0 > 30*60e3) clearInterval(tick); }, 15000);
 }
 
+/* Dave 12/1: open cards are grouped by the KIND OF DECISION the robot thinks each one is, so a person stays in one way
+   of thinking, decides a whole group, then moves on. Same order the robot maps in: Trash, menu-item standard servings,
+   bottles, modifiers by ounce (+0.5 oz first, then the other amounts in order), recipes, then everything that waits
+   on someone else. The type comes from the robot's own recommended answer (the card's first button: action, type,
+   pour_oz, size_type) plus where the line was rung (MOD vs PMIX). A-to-Z by button inside each group. */
+const fmtOz = n => (n>0?"+":"−") + Math.abs(n).toString().replace(/^0\./,"0.") + " oz";
+function cardGroup(i){
+  const opts = Array.isArray(i.options) ? i.options : [];
+  const o = opts[0] || {}, act = o.action || "", typ = o.type || "";
+  const prob = (/(^|\n)(?:Problem|Issue): (.*)/.exec(i.reason||"")||[])[2] || "";
+  const isMod = lineType(i).src==="MOD Mapping";
+  if (i.kind==="invoice" || typ==="INVOICE") return {k:"invoice", rank:80};
+  if (act==="TRASH" || i.kind==="trash") return {k:"trash", rank:10};
+  if (act==="MAP" && typ==="RECIPE") return {k:"recipe_map", rank:50};
+  if (act==="BUILD_AND_MAP") return {k:"recipe_build", rank:55};
+  if (["AMEND_RECIPE","NEW_RECIPE","FIX_RECIPE","ADD_TO_RECIPE"].includes(act)) return {k:"recipe_change", rank:60};
+  if (act==="MAP"){
+    const bottle = (o.size_type||i.size_type)==="full_bottle" || /full bottle/i.test(o.label||"") || (o.bottle_ml && o.pour_oz==null);
+    if (bottle) return {k:"bottle", rank:30};
+    const oz = o.pour_oz==null || o.pour_oz==="" ? null : Number(o.pour_oz);
+    if (isMod){
+      if (oz===0.5) return {k:"mod_0.5", rank:40, oz};
+      if (oz==null) return {k:"mod_none", rank:49};
+      return {k:"mod_"+oz, rank:41 + (oz+100)/1000, oz};    // the other ounce amounts, smallest first, after +0.5
+    }
+    return {k:"serving", rank:20};
+  }
+  if (act==="ASK_CLIENT" || act==="CLIENT_QUESTION") return {k:"client", rank:85};
+  if (opts.some(x=>x.action==="CREATED") || /not set up|has no .* size here/i.test(prob)) return {k:"new_product", rank:88};
+  if (act==="WAIT_COUNT" || i.kind==="unmapped") return {k:"wait", rank:90};
+  if (i.kind==="fix" && /recipe/i.test(prob+" "+(o.label||""))) return {k:"recipe_change", rank:60};
+  return {k:"other", rank:99};
+}
+const GROUP_HEAD = {trash:["Trash","The robot's answer is to trash these"],
+  serving:["Menu items: standard servings","Map the button to the product at its normal pour"],
+  bottle:["Bottles","Map the button to the product as a full bottle"],
+  mod_none:["Modifiers: ounces not set","Modifiers where the robot has no pour yet"],
+  recipe_map:["Recipes: map to an existing recipe","The recipe is already in Pilot"],
+  recipe_build:["Recipes: write a new recipe","The robot drafted the recipe; approving writes it and maps the button to it"],
+  recipe_change:["Recipes: add to or change a recipe",""],
+  invoice:["Invoice lines",""],
+  client:["Questions for the client","Cocktails and items only the client can explain"],
+  new_product:["New products to set up","The product or size isn't in Pilot at this venue yet"],
+  wait:["Wait for the count","Settled once the count is in"],
+  other:["Everything else",""]};
+const groupHead = g => g.k.startsWith("mod_") && g.k!=="mod_none"
+  ? [`Modifiers: ${fmtOz(g.oz)}`, g.oz<0 ? "A smaller size: takes this much off each sale" : `Adds ${Math.abs(g.oz)} oz to the drink each sale`]
+  : GROUP_HEAD[g.k] || [g.k, ""];
 function mapOpen(items){
-  const byKind = {}; items.forEach(i=>(byKind[i.kind] ||= []).push(i));
-  const kinds = [...KIND_ORDER.filter(k=>byKind[k]), ...Object.keys(byKind).filter(k=>!KIND_ORDER.includes(k))];
+  const groups = new Map();
+  items.forEach(i=>{ const g = cardGroup(i); if (!groups.has(g.k)) groups.set(g.k, Object.assign(g, {list:[]})); groups.get(g.k).list.push(i); });
+  const byBtn = (a,b)=>String(a.title||"").localeCompare(String(b.title||""), "en", {sensitivity:"base", numeric:true});
+  const gs = [...groups.values()].sort((a,b)=>a.rank-b.rank);
+  gs.forEach(g=>g.list.sort(byBtn));
   /* Dave 11/17: "Once you are behind, I have to take over" - the "I mapped these in Pilot myself" button in the frozen
      bar clears everything not yet in Pilot (Dave 11/24: open AND answered-but-unwritten), so the robot never writes them twice */
   $("#mbody").innerHTML = items.length ? `<p class="muted small" style="margin-top:0">Pick the right button. When you're done, press "Write approved to Pilot" above. "Leave it unmapped" stops it being asked again.</p>
-    ${kinds.map(k=>`<h3 style="margin:18px 0 8px;font-size:15px">${esc(KIND_HEAD[k]||KIND[k]||k)} <span class="muted small">${byKind[k].length}</span></h3>
-      <div class="actions qlist">${byKind[k].map(cardHTML).join("")}</div>`).join("")}`
+    ${gs.length>1?`<div class="grp-nav">${gs.map(g=>`<a href="#grp-${esc(g.k)}" data-grp="${esc(g.k)}">${esc(groupHead(g)[0])} <b>${g.list.length}</b></a>`).join("")}</div>`:""}
+    ${gs.map(g=>{ const [h, sub] = groupHead(g); return `<div class="grp-head" id="grp-${esc(g.k)}"><h3>${esc(h)}</h3><span class="n">${g.list.length}</span>${sub?`<span class="muted small">${esc(sub)}</span>`:""}</div>
+      <div class="actions qlist">${g.list.map(cardHTML).join("")}</div>`; }).join("")}`
     : `<div class="center" style="min-height:30vh"><b>Nothing needs a person for this audit.</b><span class="muted">New items appear here after each mapping run.</span></div>`;
+  document.querySelectorAll("[data-grp]").forEach(a=>a.onclick=e=>{ e.preventDefault(); document.getElementById("grp-"+a.dataset.grp)?.scrollIntoView({behavior:"smooth"}); });
   wireCards();
 }
 /* MOD vs menu item (Dave 11/12): a modifier rides on an item that already pours and is mapped
