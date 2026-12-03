@@ -1250,7 +1250,7 @@ async function reloadBoard(){ try{ await loadMapping(); }catch(e){ toast(e.messa
 async function openClient(cid, venue, audit){
   M.client = {cid, venue, audit}; M.other = null; M.q = "";
   try{ await loadClientItems(); }catch(e){ toast(e.message); }
-  M.tab = M.items.some(i=>i.status==="open") ? "open" : M.items.some(i=>i.status==="failed") ? "robot" : M.items.some(i=>i.status==="decided"||i.choice==="wrong") ? "waiting" : "robot";
+  M.tab = M.items.some(i=>i.status==="open") ? "open" : M.items.some(i=>i.status==="failed") ? "robot" : M.items.some(i=>i.status==="decided") ? "waiting" : "robot";
   render(); window.scrollTo(0,0);
 }
 
@@ -1280,9 +1280,10 @@ function renderClientAudit(){
   const c = M.client, cl = c.cid && viewOf(clientOf(c.cid), c.venue), name = cl ? (cl._pilot || cl.client_display_name) : c.venue;
   const it = M.items;
   const open = it.filter(i=>i.status==="open");
-  const waiting = it.filter(i=>i.status==="decided" || (i.choice==="wrong" && i.status!=="open"));
-  const robot = it.filter(i=>(i.status==="robot"||i.status==="failed") && i.choice!=="wrong");
-  const done = it.filter(i=>i.status==="applied" && i.choice!=="wrong");
+  // Dave 12/3: a Wrong flag is a lesson, not a job - the robot doesn't fix Pilot, so it stays where it was flagged
+  const waiting = it.filter(i=>i.status==="decided");
+  const robot = it.filter(i=>i.status==="robot"||i.status==="failed");
+  const done = it.filter(i=>i.status==="applied");
   const audits = [...new Set([...(c.audit && c.audit!=="all"?[c.audit]:[]), ...M.audits])].sort().reverse();
   // Dave 11/18: client questions get their OWN place, all together - not buried in the answered list
   const cq = (M.notes||[]).filter(n=>n.status!=="dropped" && n.kind==="question").length;
@@ -1354,7 +1355,7 @@ function renderClientAudit(){
   else if (M.tab==="client"){ $("#mbody").innerHTML = notesPanel(true); wireNotes(); }
   else if (M.tab==="waiting") mapTable(waiting, "Nothing waiting. Decisions show here until the robot's next run carries them out.");
   else if (M.tab==="robot") mapTable(robot, "The robot hasn't mapped anything on its own for this audit.", true);
-  else mapTable(done, "Nothing finished yet for this audit.");
+  else mapTable(done, "Nothing finished yet for this audit.", true);
 }
 
 /* Dave 11/18 (The Corner): the page "is showing a state of completion; however, the process is not even 1/2 done".
@@ -1670,7 +1671,7 @@ function mapTable(list, empty, canFlag){
         <td style="white-space:normal;min-width:170px">${i.status==="failed"?'<span class="tag red">Failed</span> ':""}${what}${i.applied_detail&&i.choice?`<div class="muted small">${esc(i.applied_detail)}</div>`:""}</td>
         <td>${pct(i.confidence)}</td><td class="small">${esc(who)}<div class="muted mono">${fmtTime(i.decided_at||i.applied_at||i.created_at)}</div></td>
         <td class="small" style="white-space:normal;min-width:420px;line-height:1.45">${esc(lt.why)}</td>
-        <td>${canFlag && i.status==="robot" && i.choice!=="wrong"?`<button class="b" data-w="${esc(i.id)}">Wrong — fix it</button>`:""}</td></tr>`; }).join("") ||
+        <td>${canFlag && (i.status==="robot"||i.status==="applied") && i.choice!=="wrong"?`<button class="b" data-w="${esc(i.id)}">Wrong</button>`:""}</td></tr>`; }).join("") ||
       `<tr><td colspan="7" class="muted">${esc(empty)}</td></tr>`;
     document.querySelectorAll("[data-w]").forEach(b=>b.onclick=()=>flagWrong(list.find(i=>i.id===b.dataset.w)));
   };
@@ -1684,7 +1685,7 @@ function flagWrong(i){
     <div class="hd"><h2>Wrong mapping</h2><div class="muted small">${esc(i.venue)}${i.audit_date?" · audit "+esc(fmtLong(i.audit_date)):""}</div></div>
     <div class="body"><div id="wm"></div><p><b>${esc(i.title)}</b><br>The robot did: ${esc(i.suggestion||"")}</p>
       <label>What should it be?</label><textarea id="wt" placeholder="e.g. Should be Don Julio Reposado, not Blanco — or: should be trashed"></textarea>
-      <p class="hint">The robot removes the wrong mapping and puts the right one in on its next run. Your correction is also kept so it doesn't make the same mistake again.</p></div>
+      <p class="hint">Nothing is changed in Pilot: fix this one there yourself. The robot reads your note on every later run for this client and learns from it.</p></div>
     <div class="ft"><button class="b big" id="wc">Cancel</button><span class="grow"></span><button class="b primary big" id="ws">Send the fix</button></div></div>`;
   document.body.appendChild(ov);
   const close = ()=>{ ov.remove(); M.flag=null; };
@@ -1697,7 +1698,7 @@ function flagWrong(i){
     const now = new Date().toISOString();
     const r = await sb.from("mapping_items").update({choice:"wrong", other_text:t, decided_by:S.user.email, decided_at:now, updated_at:now}).eq("id",i.id).select("id");
     if (r.error || !r.data?.length){ $("#ws").disabled=false; $("#wm").innerHTML = `<div class="msg err">Not saved: ${esc(r.error?.message||"no row updated")}</div>`; return; }
-    close(); toast("Sent — the robot fixes it on its next run."); await loadMapping().catch(()=>{}); render();
+    close(); toast("Saved — the robot learns from it on its next run."); await loadMapping().catch(()=>{}); render();
   };
 }
 
