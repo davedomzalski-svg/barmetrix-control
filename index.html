@@ -1227,7 +1227,9 @@ function renderMapping(){
     ${earlier.size?`<div class="banner amber"><b>Still open from earlier audits</b>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${[...earlier.values()].map(e=>{ const t = tally(e.rows), c = e.cid && clientOf(e.cid);
         return `<button class="b" data-ec="${esc(e.cid||"")}" data-ev="${esc(e.venue)}" data-ea="${esc(e.audit||"")}">${esc(c?c.client_display_name:e.venue)} · ${e.audit?esc(fmtDay(e.audit)):"no date"} · ${t.open+t.failed+t.waiting} open</button>`; }).join("")}</div></div>`:""}
-    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.length} audit${cards.length===1?"":"s"}${(()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span></h2>
+    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.length} audit${cards.length===1?"":"s"}${(()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
+      ${(()=>{ const n = M.sum.filter(r=>r.audit_date===M.day && r.status==="open").reduce((a,r)=>a+r.n,0);
+        return n?`<button class="b" id="mclear" style="margin-left:10px;font-size:13px" title="Deletes every unanswered question for this day. Nothing changes in Pilot.">Clear all ${n} unanswered question${n===1?"":"s"}</button>`:""; })()}</h2>
     <div class="ccards">${cards.map(x=>dashCard(x, today)).join("") || `<div class="muted">No audits on this day.</div>`}</div>
     </div><div id="mresults"></div>`;
   $("#wkp").onclick = ()=>moveWeek(-7); $("#wkn").onclick = ()=>moveWeek(7);
@@ -1241,6 +1243,17 @@ function renderMapping(){
     mapNow(c, M.day, b, "after_count"); });
   document.querySelectorAll("[data-imp]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); releaseImport(S.jobs.find(j=>j.id===b.dataset.imp), b); });
   $("#mmach")?.addEventListener("click", openMachines);
+  // Dave 12/3: "I need a 'clear all' button for the days. I can not deal with the hundreds of unanswered questions."
+  // Deleted, never archived (Dave 11/20: bad questions get deleted). Answered cards and robot mappings are untouched.
+  $("#mclear")?.addEventListener("click", async e=>{
+    const day = M.day, b = e.currentTarget;
+    if (!confirm(`Delete every unanswered question for ${fmtLong(day)}?\n\nAll clients on this day. Answered cards, the robot's mappings and Pilot are not touched. A line still unmapped can come back as a new question on the robot's next pass.`)) return;
+    b.disabled = true;
+    const r = await sb.from("mapping_items").delete().eq("audit_date", day).eq("status", "open").neq("kind", "cleanup").select("id");
+    if (r.error){ b.disabled = false; toast("Not cleared: " + r.error.message); return; }
+    toast(`Cleared ${r.data.length} question${r.data.length===1?"":"s"} for ${fmtShort(day)}.`);
+    await reloadBoard();
+  });
   document.querySelectorAll("[data-ec]").forEach(b=>b.onclick=()=>openClient(b.dataset.ec||null, b.dataset.ev, b.dataset.ea||null));
   let tm; $("#msearch").oninput = e=>{ M.search=e.target.value; clearTimeout(tm); tm=setTimeout(searchAll,350); };
   if (M.search) searchAll();
@@ -1653,12 +1666,29 @@ function lineType(i){
   return {src, price: m && m[2] ? m[2].slice(2) : "", why};
 }
 const typeTag = t => `<span class="tag ${t.src==="MOD Mapping"?"amber":t.src==="PMIX Mapping"?"blue":t.src==="Invoice"?"":"red"}">${esc(t.src)}</span>${t.price?`<div class="muted small">${esc(t.price)}</div>`:""}`;
+// Dave 12/3: "Mapped by the robot tab needs sortability just like the other tabs" - click a header to sort, again to reverse
+const MT_COLS = [
+  ["btn","POS button","16%", i=>i.title||""],
+  ["type","Type","7%", i=>lineType(i).src],
+  ["what","What was done","17%", i=>i.suggestion||i.applied_detail||""],
+  ["sure","Sure","4%", i=>i.confidence==null ? "" : String(Math.round(i.confidence*1000)).padStart(4,"0")],
+  ["when","Who / when","8%", i=>i.decided_at||i.applied_at||i.created_at||""],
+  ["why","Why","42%", i=>lineType(i).why||""]];
+let MT_SORT = (()=>{ try { return JSON.parse(localStorage.getItem("bmx_map_sort")) || {k:null,dir:1}; } catch(e){ return {k:null,dir:1}; } })();
 function mapTable(list, empty, canFlag){
   $("#mbody").innerHTML = `<div class="bar"><input id="mq" placeholder="Search button or product" value="${esc(M.q)}" style="max-width:280px"><span class="grow"></span><span class="muted small" id="mcount"></span></div>
-    <div class="tablewrap"><table style="table-layout:auto;width:100%"><thead><tr><th style="width:16%">POS button</th><th style="width:7%">Type</th><th style="width:17%">What was done</th><th style="width:4%">Sure</th><th style="width:8%">Who / when</th><th style="width:42%">Why</th><th style="width:6%"></th></tr></thead><tbody id="mrows"></tbody></table></div>`;
+    <div class="tablewrap"><table style="table-layout:auto;width:100%"><thead><tr>${MT_COLS.map(([k,l,w])=>`<th class="sortable" data-mk="${k}" style="width:${w}">${l}<span class="arr">${MT_SORT.k===k?(MT_SORT.dir>0?" ▲":" ▼"):""}</span></th>`).join("")}<th style="width:6%"></th></tr></thead><tbody id="mrows"></tbody></table></div>`;
+  document.querySelectorAll("[data-mk]").forEach(th=>th.onclick=()=>{
+    MT_SORT = MT_SORT.k===th.dataset.mk ? {k:th.dataset.mk, dir:-MT_SORT.dir} : {k:th.dataset.mk, dir:1};
+    try { localStorage.setItem("bmx_map_sort", JSON.stringify(MT_SORT)); } catch(e){}
+    mapTable(list, empty, canFlag); });
   const draw = ()=>{
     const t = M.q.toLowerCase();
     const rows = list.filter(i=>!t || (i.title+" "+(i.suggestion||"")+" "+(i.target||"")).toLowerCase().includes(t));
+    const val = MT_COLS.find(x=>x[0]===MT_SORT.k)?.[3];
+    if (val) rows.sort((a,b)=>{ const x = val(a), y = val(b);
+      if (!x && !y) return 0; if (!x) return 1; if (!y) return -1;          // blanks always at the bottom
+      return MT_SORT.dir * String(x).localeCompare(String(y), "en", {numeric:true, sensitivity:"base"}); });
     $("#mcount").textContent = `${rows.length} item${rows.length===1?"":"s"}`;
     $("#mrows").innerHTML = rows.map(i=>{
       const who = i.decided_by ? i.decided_by.split("@")[0] : i.decided_note || (i.status==="robot"||i.status==="failed" ? "robot" : "");
