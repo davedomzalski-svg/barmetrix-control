@@ -1014,9 +1014,9 @@ const libMark = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<mark style="background:#
 function libCard(i){
   const all = libBullets(i.reason).filter(([k])=>k!=="Next");
   const line = (all.find(x=>LINE_LABELS.includes(x[0]))||[,""])[1];
-  const mod = /^Modifier/.test(line), menu = /^Menu item/.test(line);
+  const openMod = /^Open modifier/.test(line), mod = /^Modifier/.test(line), menu = /^Menu item/.test(line);
   const price = (line.match(/\$[\d,.]+ a sale/)||[""])[0];
-  const tag = i.kind==="invoice" ? `<span class="tag">INVOICE</span> ` : mod ? `<span class="tag amber">MODIFIER</span> ` : menu ? `<span class="tag blue">MENU ITEM</span> ` : "";
+  const tag = i.kind==="invoice" ? `<span class="tag">INVOICE</span> ` : openMod ? `<span class="tag red" title="Typed in by staff on a drink or a dish - it is not in the sales import">OPEN MODIFIER</span> ` : mod ? `<span class="tag amber">MODIFIER</span> ` : menu ? `<span class="tag blue">MENU ITEM</span> ` : "";
   const prob = all.find(x=>x[0]==="Problem"||x[0]==="Issue");
   /* Dave 11/27: "The POS line just says how many were rung in and that's pointless ... what you had there before was
      better." Before 11/23 the line read "Menu item, $15.00 a sale": what the button is and what it sells for. That is
@@ -1038,7 +1038,8 @@ function libCard(i){
   </div>`;
 }
 function notesText(){
-  const live = (M.notes||[]).filter(n=>n.status!=="dropped");
+  // Dave 12/6: copy only what hasn't gone to the client yet; "We sent these" then clears the list
+  const live = (M.notes||[]).filter(n=>n.status==="open");
   const q = live.filter(n=>n.kind==="question"), n = live.filter(n=>n.kind==="note");
   return [q.length?"Questions:\n"+q.map(x=>"- "+x.text).join("\n"):"", n.length?"Notes from this audit:\n"+n.map(x=>"- "+x.text).join("\n"):""]
     .filter(Boolean).join("\n\n");
@@ -1047,7 +1048,10 @@ function notesPanel(asTab){
   const c = M.client;
   if (!c.cid) return "";
   if (!M.hasNotes) return `<div class="msg info"><b>Client notes aren't switched on yet.</b> Run "STEP 10 - SUPABASE - client notes" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload.</div>`;
-  const live = M.notes.filter(n=>n.status!=="dropped");
+  // Dave 12/6: "a button that clears all items to copy to the email for the client. A copy all and a 'we sent all'" -
+  // the list shows what is still to send; sent items leave it (counted underneath)
+  const live = M.notes.filter(n=>n.status==="open");
+  const sentN = M.notes.filter(n=>n.status==="sent").length;
   const qn = live.filter(n=>n.kind==="question").length, nn = live.length - qn;
   const row = n => `<div class="row" data-note="${esc(n.id)}" style="align-items:flex-start;gap:10px">
       <span class="tag ${n.kind==="question"?"amber":"blue"}">${n.kind==="question"?"QUESTION":"NOTE"}</span>
@@ -1060,7 +1064,9 @@ function notesPanel(asTab){
     <summary style="cursor:pointer"><b>Questions and notes for ${esc(clientOf(c.cid)?.client_display_name||"the client")}</b> <span class="muted small">${qn} question${qn===1?"":"s"} · ${nn} note${nn===1?"":"s"} — everything for this client's email, in one place</span></summary>
     <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
       <div class="bar" style="margin:0"><button class="b primary" id="ncopy" ${live.length?"":"disabled"}>Copy all ${live.length} for the email</button>
+        <button class="b" id="nsentall" ${live.length?"":"disabled"} title="Marks every item above as sent and clears the list">We sent all ${live.length} to the client</button>
         <span class="grow"></span><button class="b" id="nadd">Add a note</button></div>
+      ${sentN?`<span class="muted small">${sentN} item${sentN===1?"":"s"} already sent to the client</span>`:""}
       ${M.noteDraft!=null?`<div><label>Note or question for ${esc(clientOf(c.cid)?.client_display_name||"")}</label>
         <textarea id="nt">${esc(M.noteDraft)}</textarea>
         <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-nk="question">Save as a question</button>
@@ -1075,6 +1081,16 @@ function wireNotes(){
     const t = notesText();
     try{ await navigator.clipboard.writeText(t); toast("Copied. Paste it into the client email."); }
     catch(e){ const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Copied."); }
+  });
+  $("#nsentall")?.addEventListener("click", async()=>{
+    const ids = (M.notes||[]).filter(n=>n.status==="open").map(n=>n.id);
+    if (!ids.length) return;
+    if (!confirm(`Mark all ${ids.length} as sent to the client? They leave this list.`)) return;
+    const now = new Date().toISOString();
+    const r = await sb.from("client_notes").update({status:"sent", sent_at:now, updated_at:now}).in("id", ids).eq("status","open");
+    if (r.error){ toast("Not saved: "+r.error.message); return; }
+    toast(`Marked ${ids.length} as sent.`);
+    await loadNotes(); renderClientAudit();
   });
   $("#nadd")?.addEventListener("click", ()=>{ M.noteDraft = ""; M.notesOpen = true; renderClientAudit(); $("#nt")?.focus(); });
   $("#ncancel")?.addEventListener("click", ()=>{ M.noteDraft = null; renderClientAudit(); });
@@ -1299,7 +1315,7 @@ function renderClientAudit(){
   const done = it.filter(i=>i.status==="applied");
   const audits = [...new Set([...(c.audit && c.audit!=="all"?[c.audit]:[]), ...M.audits])].sort().reverse();
   // Dave 11/18: client questions get their OWN place, all together - not buried in the answered list
-  const cq = (M.notes||[]).filter(n=>n.status!=="dropped" && n.kind==="question").length;
+  const cq = (M.notes||[]).filter(n=>n.status==="open" && n.kind==="question").length;
   const tabs = [["open","Needs a person",open.length],["client","Questions for the client",cq],["waiting","Waiting for the robot",waiting.length],["robot","Mapped by the robot",robot.length],["done","Done",done.length]];
   // Dave 11/24: "I mapped these myself" works in every situation - open questions AND answers not written yet
   const unwritten = it.filter(i=>["open","decided","failed"].includes(i.status));
@@ -1462,12 +1478,17 @@ async function writeNow(cl, c, btn){
    on someone else. The type comes from the robot's own recommended answer (the card's first button: action, type,
    pour_oz, size_type) plus where the line was rung (MOD vs PMIX). A-to-Z by button inside each group. */
 const fmtOz = n => (n>0?"+":"−") + Math.abs(n).toString().replace(/^0\./,"0.") + " oz";
+/* Dave 12/4: "If you click off the box, the text disappears." The card list re-draws (refresh, another card's click),
+   which rebuilt the write-in box empty. What is typed is kept here, per card, until it is saved or cancelled. */
+document.addEventListener("input", e=>{ if (e.target && e.target.id==="ot" && M.other){ (M.drafts ||= {})[M.other] = e.target.value; } });
+function draftOf(){ return (M.drafts||{})[M.other] || ""; }
 function cardGroup(i){
   const opts = Array.isArray(i.options) ? i.options : [];
   const o = opts[0] || {}, act = o.action || "", typ = o.type || "";
   const prob = (/(^|\n)(?:Problem|Issue): (.*)/.exec(i.reason||"")||[])[2] || "";
   const isMod = lineType(i).src==="MOD Mapping";
-  if (i.kind==="invoice" || typ==="INVOICE") return {k:"invoice", rank:80};
+  if (lineType(i).src==="Open modifier") return {k:"open_mod", rank:95};   // Dave 12/4: its own label and group
+  if (i.kind==="invoice" || typ==="INVOICE") return {k:"invoice", rank:200};   // Dave 12/4: "POS items then invoice items then more POS items" - invoices always last
   if (act==="TRASH" || i.kind==="trash") return {k:"trash", rank:10};
   if (act==="MAP" && typ==="RECIPE") return {k:"recipe_map", rank:50};
   if (act==="BUILD_AND_MAP") return {k:"recipe_build", rank:55};
@@ -1500,6 +1521,7 @@ const GROUP_HEAD = {trash:["Trash","The robot's answer is to trash these"],
   client:["Questions for the client","Cocktails and items only the client can explain"],
   new_product:["New products to set up","The product or size isn't in Pilot at this venue yet"],
   wait:["Wait for the count","Settled once the count is in"],
+  open_mod:["Open modifiers (typed in by staff)","Drinks typed in by hand on a sale - they are not in Pilot's sales import"],
   other:["Everything else",""]};
 const groupHead = g => g.k.startsWith("mod_") && g.k!=="mod_none"
   ? [`Modifiers: ${fmtOz(g.oz)}`, g.oz<0 ? "A smaller size: takes this much off each sale" : `Adds ${Math.abs(g.oz)} oz to the drink each sale`]
@@ -1656,8 +1678,8 @@ function lineType(i){
   const r = i.reason||"";
   if (isLib(r)){                                   // Dave 11/20 bullet cards: "Line: Menu item, $9.00 a sale · ..."
     const b = libBullets(r), line = (b.find(x=>LINE_LABELS.includes(x[0]))||[,""])[1];
-    const lm = line.match(/^(Modifier|Menu item)(, \$[\d,.]+ a sale)?/);
-    const src = i.kind==="invoice" ? "Invoice" : lm ? (lm[1]==="Modifier" ? "MOD Mapping" : "PMIX Mapping") : "Mapping (source unknown)";
+    const lm = line.match(/^(Modifier|Menu item|Open modifier)(, \$[\d,.]+ a sale)?/);
+    const src = i.kind==="invoice" ? "Invoice" : lm ? (lm[1]==="Modifier" ? "MOD Mapping" : lm[1]==="Open modifier" ? "Open modifier" : "PMIX Mapping") : "Mapping (source unknown)";
     return {src, price: lm && lm[2] ? lm[2].slice(2) : "", why: b.filter(x=>!LINE_LABELS.includes(x[0])).map(x=>x[0]+": "+x[1].replace(/\*\*/g,"")).join(" · ")};
   }
   const m = r.match(/^(Modifier|Menu item)(, \$[\d,.]+ a sale)? — /);
