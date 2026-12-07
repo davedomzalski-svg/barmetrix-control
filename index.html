@@ -1220,6 +1220,7 @@ function dashCard(x, today){
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
     <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):'<span class="tag red">Not linked to a client</span>'}${ms && ms.cls!=="green"?` · <span class="tag ${ms.cls}">${esc(ms.txt)}</span>`:""}</span>
     <div class="big ${head[0]}">${esc(head[1])}</div>
+    ${ran||t.open?`<div class="big ${t.open?"red":"green"}" style="font-size:15px;margin-top:2px">${t.open?"":"✓ "}${t.open} question${t.open===1?"":"s"} to answer</div>`:""}
     <div class="sec">Progress</div>
     <div class="steps">${step(P("premap"),"Pre-map")}${step(P("main"),"Main map")}${step(imported,"Imported")}${step(P("after_count"),"After-count")}</div>
     <div class="sec">Last pass</div>
@@ -1268,7 +1269,8 @@ function renderMapping(){
       return `<button class="day ${d===M.day?"on":""} ${d===today?"today":""}" data-day="${d}">
         <span class="dn">${esc(fmtDay(d))}${d===today?" · today":""}</span>
         <span class="small muted">${cs.length} audit${cs.length===1?"":"s"}</span>
-        ${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}</button>`; }).join("")}</div>
+        ${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}
+        ${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}</button>`; }).join("")}</div>
     ${earlier.size?`<div class="banner amber"><b>Still open from earlier audits</b>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${[...earlier.values()].map(e=>{ const t = tally(e.rows), c = e.cid && clientOf(e.cid);
         return `<button class="b" data-ec="${esc(e.cid||"")}" data-ev="${esc(e.venue)}" data-ea="${esc(e.audit||"")}">${esc(c?c.client_display_name:e.venue)} · ${e.audit?esc(fmtDay(e.audit)):"no date"} · ${t.open+t.failed+t.waiting} open</button>`; }).join("")}</div></div>`:""}
