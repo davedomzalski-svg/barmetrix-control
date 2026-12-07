@@ -1037,9 +1037,12 @@ function libCard(i){
       <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-a="other-save">Save</button><button class="b" data-a="other-cancel">Cancel</button></div></div>`:""}
   </div>`;
 }
+/* Dave 12/6: typed-in alcohol (open modifiers) - "keep this section separate and easy to delete. I need to work on exactly
+   how this will work ... if too much is sent, it will confuse the client." Never in Copy all; its own section + Delete all. */
+const isOpenMod = n => n.created_by==="robot:open-modifier";
 function notesText(){
   // Dave 12/6: copy only what hasn't gone to the client yet; "We sent these" then clears the list
-  const live = (M.notes||[]).filter(n=>n.status==="open");
+  const live = (M.notes||[]).filter(n=>n.status==="open" && !isOpenMod(n));
   const q = live.filter(n=>n.kind==="question"), n = live.filter(n=>n.kind==="note");
   return [q.length?"Questions:\n"+q.map(x=>"- "+x.text).join("\n"):"", n.length?"Notes from this audit:\n"+n.map(x=>"- "+x.text).join("\n"):""]
     .filter(Boolean).join("\n\n");
@@ -1050,7 +1053,8 @@ function notesPanel(asTab){
   if (!M.hasNotes) return `<div class="msg info"><b>Client notes aren't switched on yet.</b> Run "STEP 10 - SUPABASE - client notes" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload.</div>`;
   // Dave 12/6: "a button that clears all items to copy to the email for the client. A copy all and a 'we sent all'" -
   // the list shows what is still to send; sent items leave it (counted underneath)
-  const live = M.notes.filter(n=>n.status==="open");
+  const live = M.notes.filter(n=>n.status==="open" && !isOpenMod(n));
+  const om = M.notes.filter(n=>n.status==="open" && isOpenMod(n));
   const sentN = M.notes.filter(n=>n.status==="sent").length;
   const qn = live.filter(n=>n.kind==="question").length, nn = live.length - qn;
   const row = n => `<div class="row" data-note="${esc(n.id)}" style="align-items:flex-start;gap:10px">
@@ -1072,7 +1076,15 @@ function notesPanel(asTab){
         <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-nk="question">Save as a question</button>
           <button class="b" data-nk="note">Save as a note</button><button class="b" id="ncancel">Cancel</button></div></div>`:""}
       ${live.map(row).join("") || `<span class="muted small">Nothing yet. Press "Ask the client" on any question, or add a note above.</span>`}
-    </div></details>`;
+    </div></details>
+    ${om.length?`<details class="card" id="omnotes" style="margin:0 0 14px">
+      <summary style="cursor:pointer"><b>Typed-in alcohol (open modifiers)</b> <span class="muted small">${om.length} found by the robot · trial, NOT included in Copy all</span></summary>
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+        <div class="bar" style="margin:0"><button class="b" id="omcopy">Copy these ${om.length}</button><span class="grow"></span>
+          <button class="b" id="omdel">Delete all ${om.length}</button></div>
+        ${om.map(n=>`<div class="row" data-om="${esc(n.id)}" style="align-items:flex-start;gap:10px">
+          <p style="flex:1;margin:0;white-space:normal">${esc(n.text)}</p><button class="b" data-omdel="1">Delete</button></div>`).join("")}
+      </div></details>`:""}`;
 }
 function wireNotes(){
   const d = $("#notes"); if (!d) return;
@@ -1082,8 +1094,25 @@ function wireNotes(){
     try{ await navigator.clipboard.writeText(t); toast("Copied. Paste it into the client email."); }
     catch(e){ const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Copied."); }
   });
+  const omDel = async ids => {
+    if (!ids.length) return;
+    // "dropped" (the same as Remove): the page can already set it, and the robot's next pass never brings one back
+    const r = await sb.from("client_notes").update({status:"dropped", updated_at:new Date().toISOString()}).in("id", ids);
+    if (r.error){ toast("Not deleted: "+r.error.message); return; }
+    toast(`Deleted ${ids.length}.`); await loadNotes(); renderClientAudit();
+  };
+  $("#omdel")?.addEventListener("click", async()=>{
+    const ids = (M.notes||[]).filter(n=>n.status==="open" && isOpenMod(n)).map(n=>n.id);
+    if (confirm(`Delete all ${ids.length} typed-in alcohol items for this client?`)) await omDel(ids);
+  });
+  document.querySelectorAll("[data-om] [data-omdel]").forEach(b=>b.onclick=()=>omDel([b.closest("[data-om]").dataset.om]));
+  $("#omcopy")?.addEventListener("click", async()=>{
+    const t = (M.notes||[]).filter(n=>n.status==="open" && isOpenMod(n)).map(n=>"- "+n.text).join("\n");
+    try{ await navigator.clipboard.writeText(t); toast("Copied."); }
+    catch(e){ const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast("Copied."); }
+  });
   $("#nsentall")?.addEventListener("click", async()=>{
-    const ids = (M.notes||[]).filter(n=>n.status==="open").map(n=>n.id);
+    const ids = (M.notes||[]).filter(n=>n.status==="open" && !isOpenMod(n)).map(n=>n.id);
     if (!ids.length) return;
     if (!confirm(`Mark all ${ids.length} as sent to the client? They leave this list.`)) return;
     const now = new Date().toISOString();
@@ -1315,7 +1344,7 @@ function renderClientAudit(){
   const done = it.filter(i=>i.status==="applied");
   const audits = [...new Set([...(c.audit && c.audit!=="all"?[c.audit]:[]), ...M.audits])].sort().reverse();
   // Dave 11/18: client questions get their OWN place, all together - not buried in the answered list
-  const cq = (M.notes||[]).filter(n=>n.status==="open" && n.kind==="question").length;
+  const cq = (M.notes||[]).filter(n=>n.status==="open" && n.kind==="question" && !isOpenMod(n)).length;
   const tabs = [["open","Needs a person",open.length],["client","Questions for the client",cq],["waiting","Waiting for the robot",waiting.length],["robot","Mapped by the robot",robot.length],["done","Done",done.length]];
   // Dave 11/24: "I mapped these myself" works in every situation - open questions AND answers not written yet
   const unwritten = it.filter(i=>["open","decided","failed"].includes(i.status));
