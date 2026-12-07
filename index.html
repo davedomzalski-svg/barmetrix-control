@@ -291,11 +291,11 @@ function jobLine(j){
     imported:'<span class="tag green">Imported</span>', held:'<span class="tag red">Import held</span>', failed:'<span class="tag red">Import failed</span>'}[j.import_status]||"";
   return `${esc(PASS[j.pass]||j.pass)} ${st} ${imp}`;
 }
-async function mapNow(c, day, btn, pass_){
+async function mapNow(c, day, btn, pass_, extra){
   if (!c.map_machine){ toast("Choose a mapping machine for this client first (Clients tab → client → Mapping)."); return; }
   if (btn) btn.disabled = true;
   const row = {client_id:c.id, machine:c.map_machine, pass:"manual", requested_by:S.user.email, audit_date:day||null};
-  if (pass_) row.detail = {kind:"map", pass:pass_};   // Dave 11/25: the after-count pass runs ONLY from this button
+  if (pass_) row.detail = Object.assign({kind:"map", pass:pass_}, extra||{});   // Dave 11/25: the after-count pass runs ONLY from this button
   const r = await sb.from("map_jobs").insert(row).select("id");
   if (r.error){ toast("Not queued: "+r.error.message); if (btn) btn.disabled=false; return; }
   toast(`Queued on ${c.map_machine}. It starts within a few minutes.`); await refresh(true);
@@ -1214,7 +1214,14 @@ function dashCard(x, today){
   const head = un ? ["red", `${un} item${un===1?"":"s"} not mapped yet`]
     : unwritten ? [unwritten.state==="failed" ? "red" : "amber", unwritten.state==="running" ? "Mapping in progress" : "Decided, not written to Pilot yet"]
     : ran ? ["green", "✓ Everything's mapped"] : ["grey", M.day>today ? "Audit not done yet" : "Not mapped yet"];
+  if (c && c.map_enabled && M.day===today && new Date().getHours() >= 6 && !rows.some(r=>r.pass==="main") && !un)
+    head[0] = "red", head[1] = "Main pass did not run - nothing mapped or imported";
   const canAfter = c && c.map_enabled && c.map_machine && P("main") && !P("after_count") && M.day<=today && !live && !run;
+  // Dave 12/7: Monday's 5 AM passes decided every line, then waited on a Pilot in use until 6 AM - one button writes them
+  const canWrite = c && c.map_machine && unwritten && unwritten.state!=="failed" && unwritten.pass==="main" && M.day===today && !live;
+  // 12/7 sweep: a computer that was off at 5 AM runs no main pass at all - after 6 AM on audit day that is red, with a button
+  const late = M.day===today && new Date().getHours() >= 6;
+  const canMain = c && c.map_enabled && c.map_machine && !P("main") && !unwritten && late && !live && !run;
   const machine = ms && ms.cls==="green" ? `<span class="mach">${esc(c.map_machine.toUpperCase())}</span>` : "";
   return `<div class="ccard dash" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(x.venue)}">
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
@@ -1238,7 +1245,7 @@ function dashCard(x, today){
       ${row("Mapped by the robot", t.robot, "green")}
       ${row("Done", t.done, "green")}
     </div>
-    <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
+    <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canWrite?`<button class="b primary" data-writenow="${esc(x.cid)}" title="Writes the lines the robot already decided, then imports. Nothing starts on its own after 6 AM - only this button.">Write now: ${unwritten.decided||""} decided line${unwritten.decided===1?"":"s"} + import</button>`:""}${canMain?`<button class="b primary" data-mainnow="${esc(x.cid)}" title="The 5 AM pass did not run (computer off or busy). Runs it now: map + import.">Run main map + import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
   </div>`;
 }
 function renderMapping(){
@@ -1289,6 +1296,12 @@ function renderMapping(){
     if (!confirm(`Run the after-count map for ${c.client_display_name} now?\n\nThe robot on ${c.map_machine} writes the answers already given, maps against the count and imports the sales, then maps and books today's invoices. Open questions stay open.`)) return;
     mapNow(c, M.day, b, "after_count"); });
   document.querySelectorAll("[data-imp]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); releaseImport(S.jobs.find(j=>j.id===b.dataset.imp), b); });
+  document.querySelectorAll("[data-writenow]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const c = clientOf(b.dataset.writenow);
+    if (!confirm(`Write ${c.client_display_name}'s decided lines into Pilot and import now?\n\nThe robot on ${c.map_machine} opens its own Pilot - close Pilot on that computer first.`)) return;
+    mapNow(c, M.day, b, "main", {write_only:true}); });
+  document.querySelectorAll("[data-mainnow]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const c = clientOf(b.dataset.mainnow);
+    if (!confirm(`Run ${c.client_display_name}'s main map and import now?\n\nThe robot on ${c.map_machine} opens its own Pilot - close Pilot on that computer first.`)) return;
+    mapNow(c, M.day, b, "main"); });
   $("#mmach")?.addEventListener("click", openMachines);
   // Dave 12/3: "I need a 'clear all' button for the days. I can not deal with the hundreds of unanswered questions."
   // Deleted, never archived (Dave 11/20: bad questions get deleted). Answered cards and robot mappings are untouched.
