@@ -31,6 +31,8 @@ main{padding:16px max(16px,env(safe-area-inset-left)) 60px;max-width:1500px;marg
 button.b{font:inherit;font-weight:500;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:8px 14px;border-radius:7px;cursor:pointer}
 button.b:hover{border-color:var(--accent)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.sel{background:#16a34a;border-color:#15803d;color:#fff;font-weight:700;box-shadow:0 0 0 3px #bbf7d0}
+.row.has-sel{box-shadow:inset 4px 0 0 #16a34a;background:#f0fdf4}
 button.danger{color:var(--red);border-color:var(--red)}
 button.warn{background:var(--amber);border-color:var(--amber);color:#fff}
 button.big{padding:12px 22px;font-size:15px}
@@ -1245,7 +1247,7 @@ function dashCard(x, today){
       ${row("Mapped by the robot", t.robot, "green")}
       ${row("Done", t.done, "green")}
     </div>
-    <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canWrite?`<button class="b primary" data-writenow="${esc(x.cid)}" title="Writes the lines the robot already decided, then imports. Nothing starts on its own after 6 AM - only this button.">Write now: ${unwritten.decided||""} decided line${unwritten.decided===1?"":"s"} + import</button>`:""}${canMain?`<button class="b primary" data-mainnow="${esc(x.cid)}" title="The 5 AM pass did not run (computer off or busy). Runs it now: map + import.">Run main map + import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
+    <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canWrite?`<button class="b primary" data-writenow="${esc(x.cid)}" title="Writes the lines the robot already decided, then imports. Nothing starts on its own after 6 AM - only this button.">${unwritten.decided?`Write now: ${unwritten.decided} decided line${unwritten.decided===1?"":"s"} + import`:"Import now"}</button>`:""}${canMain?`<button class="b primary" data-mainnow="${esc(x.cid)}" title="The 5 AM pass did not run (computer off or busy). Runs it now: map + import.">Run main map + import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
   </div>`;
 }
 function renderMapping(){
@@ -1321,7 +1323,7 @@ function renderMapping(){
 function moveWeek(n){ M.weekStart = addDays(M.weekStart,n); M.day = addDays(M.day,n); reloadBoard(); }
 async function reloadBoard(){ try{ await loadMapping(); }catch(e){ toast(e.message); } render(); }
 async function openClient(cid, venue, audit){
-  M.client = {cid, venue, audit}; M.other = null; M.q = "";
+  M.client = {cid, venue, audit}; M.other = null; M.q = ""; M.recent = new Set();
   try{ await loadClientItems(); }catch(e){ toast(e.message); }
   M.tab = M.items.some(i=>i.status==="open") ? "open" : M.items.some(i=>i.status==="failed") ? "robot" : M.items.some(i=>i.status==="decided") ? "waiting" : "robot";
   render(); window.scrollTo(0,0);
@@ -1353,6 +1355,9 @@ function renderClientAudit(){
   const c = M.client, cl = c.cid && viewOf(clientOf(c.cid), c.venue), name = cl ? (cl._pilot || cl.client_display_name) : c.venue;
   const it = M.items;
   const open = it.filter(i=>i.status==="open");
+  /* Bryan 12/10: an answer must not vanish the moment it's pressed - it stays where it was, greyed, with Undo,
+     until he leaves this audit (it's on "Waiting for the robot" too, with Undo, until the robot writes it) */
+  const shown = it.filter(i=>i.status==="open" || ((M.recent||new Set()).has(i.id) && i.status==="decided"));
   // Dave 12/3: a Wrong flag is a lesson, not a job - the robot doesn't fix Pilot, so it stays where it was flagged
   const waiting = it.filter(i=>i.status==="decided");
   const robot = it.filter(i=>i.status==="robot"||i.status==="failed");
@@ -1367,6 +1372,8 @@ function renderClientAudit(){
   /* Dave 11/27: "you do not have a Finish Mapping once I ask it to wait for a count". Cards parked with "Wait for the
      count" get one button: the count is in -> the after-count pass maps them, then imports. */
   const parked = it.filter(i=>i.status==="decided" && i.choice==="wait_count");
+  const nSel = pendOpen().length;
+  const procBtn = open.length || nSel ? `<button class="b ${nSel?"primary":""}" id="mproc" ${nSel?"":"disabled"} title="Saves every answer you've selected. Until then nothing is saved and nothing leaves the page.">Process selections (${nSel})</button>` : "";
   const finJob = cl && c.audit && S.jobs.find(j=>j.client_id===cl.id && j.audit_date===c.audit && (j.detail||{}).pass==="after_count" && ["queued","running"].includes(j.status));
   const finBtn = !parked.length || !cl || !c.audit || c.audit==="all" ? ""
     : finJob ? `<span class="tag blue">Finishing the mapping on ${esc(shortName(finJob.machine||cl.map_machine||""))}${finJob.status==="queued"?" — waiting to start":" now"}</span>`
@@ -1381,7 +1388,7 @@ function renderClientAudit(){
         <select id="maudit" style="max-width:220px" aria-label="Audit">${audits.map(a=>`<option value="${a}" ${a===c.audit?"selected":""}>Audit ${esc(fmtShort(a))}</option>`).join("")}
           ${c.audit===null?'<option value="" selected>No audit date</option>':""}<option value="all" ${c.audit==="all"?"selected":""}>All audits</option></select>
       </div>
-      ${openBanner(open.length, waiting.length, finBtn + acceptBar(cl, c, open, busy) + writeNowBar(cl, c, it) + (unwritten.length && !busy ? `<button class="b" id="mclear" title="Use this when you've mapped or trashed them yourself in Pilot. They move to Done as 'done by hand in Pilot' and the robot won't write them.">I mapped these in Pilot myself</button>` : ""))}
+      ${openBanner(open.length, waiting.length, procBtn + finBtn +acceptBar(cl, c, open, busy) + writeNowBar(cl, c, it) + (unwritten.length && !busy ? `<button class="b" id="mclear" title="Use this when you've mapped or trashed them yourself in Pilot. They move to Done as 'done by hand in Pilot' and the robot won't write them.">I mapped these in Pilot myself</button>` : ""))}
       <div class="tabs">${tabs.map(([k,l,n])=>`<button data-mt="${k}" class="${M.tab===k?"on":""}">${l} (${n})${k==="open"&&n?' <span class="tag red">'+n+'</span>':""}</button>`).join("")}</div>
     </div>
     ${cl?"":`<div class="msg info">These items came from a Pilot venue name that doesn't match a client in the Clients tab. They still work; Claude links them on the next run.</div>`}
@@ -1390,7 +1397,9 @@ function renderClientAudit(){
     ${c.cid && c.audit && c.audit!=="all" && statusLine(c.cid, c.audit, true) ? `<div class="card" style="margin:14px 0">${statusLine(c.cid, c.audit, true)}</div>` : ""}`;
   $("#mshow")?.addEventListener("click", ()=>{ M.tab="open"; M.other=null; renderClientAudit(); $("#mbody")?.scrollIntoView({behavior:"smooth"}); });
   $("#mback").onclick = ()=>{ M.client=null; M.items=[]; render(); };
+  $("#mproc")?.addEventListener("click", e=>processPending(e.currentTarget));
   $("#mwrite")?.addEventListener("click", e=>{
+    if (pendOpen().length){ toast(`You have ${pendOpen().length} selection(s) not processed yet. Press "Process selections" first, then write.`); return; }
     const n = Number(e.currentTarget.dataset.n), nOpen = open.length, mc = cl.map_machine||"the mapping computer";
     const msg = (nOpen ? `${nOpen} question${nOpen>1?"s are":" is"} still open. ${nOpen>1?"They stay":"It stays"} unmapped in Pilot until someone answers.\n\nWrite the ${n} approved item${n>1?"s":""} now anyway?`
                        : `Write ${n} approved item${n>1?"s":""} into Pilot now?`)
@@ -1424,9 +1433,9 @@ function renderClientAudit(){
   });
   $("#maudit").onchange = async e=>{ M.client.audit = e.target.value===""?null:e.target.value; try{ await loadClientItems(); }catch(er){ toast(er.message); } renderClientAudit(); };
   document.querySelectorAll("[data-mt]").forEach(b=>b.onclick=()=>{ M.tab=b.dataset.mt; M.other=null; renderClientAudit(); });
-  if (M.tab==="open") mapOpen(open);
+  if (M.tab==="open") mapOpen(shown);
   else if (M.tab==="client"){ $("#mbody").innerHTML = notesPanel(true); wireNotes(); }
-  else if (M.tab==="waiting") mapTable(waiting, "Nothing waiting. Decisions show here until the robot's next run carries them out.");
+  else if (M.tab==="waiting") mapTable(waiting, "Nothing waiting. Decisions show here until the robot's next run carries them out.", false, true);
   else if (M.tab==="robot") mapTable(robot, "The robot hasn't mapped anything on its own for this audit.", true);
   else mapTable(done, "Nothing finished yet for this audit.", true);
 }
@@ -1599,7 +1608,46 @@ function askBox(i){
       <textarea id="aq">${esc(draftQuestion(i))}</textarea>
       <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-a="ask-save">Add to the client questions</button><button class="b" data-a="ask-cancel">Cancel</button></div></div>` : "";
 }
+/* what a decided card says it was answered with (Bryan 12/10: answered cards stay on screen with Undo) */
+function answerWord(i){
+  if (i.choice==="other") return "Written in: " + (i.other_text||"");
+  if (i.choice==="reject") return "Leave it unmapped";
+  if (i.choice==="noted") return "Noted";
+  if (i.choice==="wait_count") return "Wait for the count";
+  if (i.choice==="created") return "I set up the product";
+  return i.suggestion || "Approved";
+}
+function doneCardHTML(i){
+  return `<div class="row" data-id="${esc(i.id)}" data-done="1" style="opacity:.75;background:var(--bg2,#f4f4f5);flex-wrap:wrap;align-items:center;gap:12px">
+    <p style="margin:0;flex:1;min-width:240px"><b>${esc(i.title)}</b><br><span class="small">Answered: <b>${esc(answerWord(i))}</b></span>
+      <span class="muted small">· waiting for the robot</span></p>
+    <button class="b" data-undo="${esc(i.id)}">Undo</button></div>`;
+}
+/* Undo an answer the robot hasn't written yet: the card goes back to "Needs a person" exactly as it was.
+   Only while it is still "decided" - once the robot has written it to Pilot it is in Pilot, and Undo says so. */
+async function undoDecision(id, btn){
+  const it = M.items.find(x=>x.id===id); if (!it) return;
+  const cl = it.client_id && clientOf(it.client_id);
+  const busy = cl && S.jobs.find(j=>j.client_id===cl.id && j.audit_date===it.audit_date && ["queued","running"].includes(j.status));
+  if (busy){ toast("The robot is working on this client right now. Try Undo again when it finishes."); return; }
+  if (btn) btn.disabled = true;
+  const now = new Date().toISOString();
+  const was = it.chosen && typeof it.chosen==="object" && "was" in it.chosen ? it.chosen.was : undefined;
+  const patch = {status:"open", choice:null, chosen:null, target:null, target_type:null, delta_oz:null, other_text:null,
+    decided_by:null, decided_at:null, updated_at:now};
+  if (was !== undefined) patch.suggestion = was;
+  if (!M.hasOpts) delete patch.chosen;
+  const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","decided").select("id");
+  if (r.error){ toast("Not undone: "+r.error.message); if (btn) btn.disabled=false; return; }
+  if (!r.data?.length){ toast("Too late to undo here: the robot has already written this one into Pilot. Use Wrong on the Done tab."); if (btn) btn.disabled=false; await loadMapping().catch(()=>{}); render(); return; }
+  (M.recent||new Set()).delete(id);
+  Object.assign(it, patch);
+  toast(`Undone. "${it.title}" is back on Needs a person.`);
+  await loadMapping().catch(()=>{}); render();
+}
+const keepShown = id => { (M.recent = M.recent || new Set()).add(id); };
 function cardHTML(i){
+  if (i.status==="decided") return doneCardHTML(i);
   if (isLib(i.reason)) return libCard(i);
   const other = M.other===i.id;
   const side = /^Modifier — /.test(i.reason||"") ? "mod" : /^Menu item — /.test(i.reason||"") ? "menu" : "";
@@ -1642,43 +1690,74 @@ function cardHTML(i){
       <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-a="other-save">Save</button><button class="b" data-a="other-cancel">Cancel</button></div></div>`:""}
   </div>`;
 }
+/* Bryan 12/10 (Dave: "GREAT idea"): pressing an answer must NOT send the card away. It only SELECTS it (the button
+   lights up and the card stays put), so a mis-press is seen and changed on the spot. Nothing is saved until
+   "Process selections" in the frozen bar saves them all at once; the robot only ever sees processed answers.
+   Selections live in this browser (localStorage) so the 60-second refresh or a reload never loses them. */
+const PEND_KEY = "bmx_pending_answers";
+function pendAll(){ if (!M.pend){ try { M.pend = JSON.parse(localStorage.getItem(PEND_KEY)) || {}; } catch(e){ M.pend = {}; } } return M.pend; }
+function pendSave(){ try { localStorage.setItem(PEND_KEY, JSON.stringify(M.pend||{})); } catch(e){} }
+const pendOpen = () => (M.items||[]).filter(i=>i.status==="open" && pendAll()[i.id]);
+function rerenderKeepScroll(){ const y = window.scrollY; renderClientAudit(); window.scrollTo(0, y); }
+function selectAnswer(id, key, label, patch, noToggle){
+  const P = pendAll();
+  if (P[id] && P[id].key===key && !noToggle) delete P[id];      // press the selected button again = unselect
+  else P[id] = {key, label, patch};
+  pendSave(); M.other = null; rerenderKeepScroll();
+}
+async function processPending(btn){
+  const list = pendOpen();
+  if (!list.length){ toast("Nothing selected yet."); return true; }
+  if (btn) btn.disabled = true;
+  let saved = 0, taken = 0, failed = "";
+  for (const it of list){
+    const p = pendAll()[it.id], now = new Date().toISOString();
+    const patch = Object.assign({}, p.patch, {decided_by:S.user.email, decided_at:now, updated_at:now});
+    if (!M.hasOpts) delete patch.chosen;
+    const r = await sb.from("mapping_items").update(patch).eq("id",it.id).eq("status","open").select("id");
+    if (r.error){ failed = r.error.message; break; }
+    delete M.pend[it.id];
+    // Dave 12/10: processed answers move to "Waiting for the robot" (the decisions made), where Undo sends one back
+    if (r.data?.length){ saved++; Object.assign(it, patch); } else taken++;
+  }
+  pendSave();
+  toast(failed ? `Saved ${saved}, then stopped: ${failed}. Your other selections are still there - press Process again.`
+    : `Processed ${saved} answer${saved===1?"":"s"}.${taken?` ${taken} had already been answered by someone else.`:""} They're on "Waiting for the robot" - Undo there to change one.`);
+  await loadMapping().catch(()=>{}); render();
+  return !failed;
+}
 function wireCards(){
-  document.querySelectorAll("#mbody .row[data-id]").forEach(row=>{
+  document.querySelectorAll("#mbody [data-undo]").forEach(b=>b.onclick=()=>undoDecision(b.dataset.undo, b));
+  document.querySelectorAll("#mbody .row[data-id]:not([data-done])").forEach(row=>{
     const id = row.dataset.id;
+    // a selected (not yet processed) answer: light up its button and say so on the card
+    const sel = pendAll()[id];
+    if (sel){
+      const [kind, v] = [sel.key.slice(0, sel.key.indexOf(":")), sel.key.slice(sel.key.indexOf(":")+1)];
+      const b = row.querySelector(kind==="lib" ? `[data-lib="${v}"]` : kind==="opt" ? `[data-opt="${v}"]` : `[data-a="${v}"]`);
+      row.querySelectorAll("button.primary").forEach(x=>x.classList.remove("primary"));
+      if (b){ b.classList.add("sel"); b.textContent = "✓ " + b.textContent.trim(); }
+      row.classList.add("has-sel");
+      row.insertAdjacentHTML("beforeend", `<div class="small" style="flex-basis:100%;color:#1e3a8a">✓ Selected: <b>${esc(sel.label)}</b> — not saved until you press <b>Process selections</b>. <a href="#" data-unsel="1">Clear</a></div>`);
+      row.querySelector("[data-unsel]").onclick = e=>{ e.preventDefault(); delete pendAll()[id]; pendSave(); rerenderKeepScroll(); };
+    }
     // library cards (Dave 11/20): each button does exactly what it says
-    row.querySelectorAll("[data-lib]").forEach(b=>b.onclick=async()=>{
-      const it = M.items.find(x=>x.id===id), o = (it.options||[])[+b.dataset.lib];
+    row.querySelectorAll("[data-lib]").forEach(b=>b.onclick=()=>{
+      const it = M.items.find(x=>x.id===id), k = +b.dataset.lib, o = (it.options||[])[k];
       if (o.action==="ASK_CLIENT"){ M.ask=id; M.other=null; renderClientAudit(); $("#aq")?.focus(); return; }
       if (o.action==="WRITE_IN" && !o.text){ M.other=id; M.ask=null; renderClientAudit(); $("#ot")?.focus(); return; }
-      const now = new Date().toISOString();
-      const base = {status:"decided", decided_by:S.user.email, decided_at:now, updated_at:now, chosen:o, suggestion:o.label};
+      const base = {status:"decided", chosen:Object.assign({}, o, {was:it.suggestion??null}), suggestion:o.label};
       const patch = o.action==="WAIT_COUNT" ? {...base, choice:"wait_count"}
         : o.action==="CREATED" ? {...base, choice:"created"}
         : (o.action==="KEEP" || o.action==="LEAVE") ? {...base, choice:"reject"}   // LEAVE: Dave 11/24, every sales card
         : o.action==="WRITE_IN" ? {...base, choice:"other", other_text:o.text}
         : {...base, choice:"approve", target:o.target||null, target_type:o.type||null, delta_oz:o.pour_oz??null};
-      row.querySelectorAll("button").forEach(x=>x.disabled=true);
-      const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","open").select("id");
-      if (r.error){ toast("Not saved: "+r.error.message); row.querySelectorAll("button").forEach(x=>x.disabled=false); return; }
-      if (!r.data?.length) toast("Someone already decided this one.");
-      else toast(o.action==="WAIT_COUNT" ? "Parked until the count. The after-count pass maps it."
-        : o.action==="CREATED" ? "Got it. The next pass maps it to the product you set up."
-        : o.action==="KEEP" ? "Kept as it is. The robot won't ask about it again."
-        : o.action==="LEAVE" ? "Left unmapped. The robot won't ask about it again."
-        : o.action==="WRITE_IN" ? "Saved. Claude reads it on the next pass." : `Chosen: ${o.label}. The next pass writes it (or press "Write approved to Pilot").`);
-      Object.assign(it, patch); loadMapping().catch(()=>{}).then(render);
+      selectAnswer(id, "lib:"+k, o.label, patch);
     });
-    row.querySelectorAll("[data-opt]").forEach(b=>b.onclick=async()=>{
-      const it = M.items.find(x=>x.id===id), o = (it.options||[])[+b.dataset.opt];
-      const now = new Date().toISOString();
-      const patch = {status:"decided", choice:"approve", chosen:o, suggestion:o.label, target:o.target||null,
-        target_type:o.type||null, delta_oz:o.pour_oz??null, decided_by:S.user.email, decided_at:now, updated_at:now};
-      row.querySelectorAll("button").forEach(x=>x.disabled=true);
-      const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","open").select("id");
-      if (r.error){ toast("Not saved: "+r.error.message); row.querySelectorAll("button").forEach(x=>x.disabled=false); return; }
-      if (!r.data?.length) toast("Someone already decided this one.");
-      else toast(`Chosen: ${o.label}. Press "Write approved to Pilot" when you're ready.`);
-      Object.assign(it, patch); loadMapping().catch(()=>{}).then(render);
+    row.querySelectorAll("[data-opt]").forEach(b=>b.onclick=()=>{
+      const it = M.items.find(x=>x.id===id), k = +b.dataset.opt, o = (it.options||[])[k];
+      selectAnswer(id, "opt:"+k, o.label, {status:"decided", choice:"approve", chosen:Object.assign({}, o, {was:it.suggestion??null}),
+        suggestion:o.label, target:o.target||null, target_type:o.type||null, delta_oz:o.pour_oz??null});
     });
     row.querySelectorAll("[data-a]").forEach(b=>b.onclick=async(e)=>{
       e.preventDefault();
@@ -1687,7 +1766,7 @@ function wireCards(){
       if (a==="other-cancel"){ M.other=null; renderClientAudit(); return; }
       if (a==="ask"){ M.ask=id; M.other=null; renderClientAudit(); $("#aq")?.focus(); return; }
       if (a==="ask-cancel"){ M.ask=null; renderClientAudit(); return; }
-      if (a==="ask-save"){
+      if (a==="ask-save"){   // a client question is its own action (it writes a note now), not an answer to process
         const t = ($("#aq").value||"").trim(); if (!t){ toast("Write the question first."); return; }
         const it = M.items.find(x=>x.id===id); b.disabled = true;
         if (!await saveNote("question", t, it, id)){ b.disabled = false; return; }
@@ -1697,20 +1776,16 @@ function wireCards(){
         const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","open").select("id");
         if (r.error) toast("Question saved, but the item didn't move: "+r.error.message);
         else toast('Added. Every question for this client is on the "Questions for the client" tab.');
-        M.ask=null; if (it) Object.assign(it, patch);   // notes stay closed: they must never push open questions down
+        M.ask=null; delete pendAll()[id]; pendSave(); if (it) Object.assign(it, patch);   // notes stay closed: they must never push open questions down
         loadMapping().catch(()=>{}).then(render);
         return;
       }
-      const now = new Date().toISOString();
-      let patch = {status:"decided", choice:a, decided_by:S.user.email, decided_at:now, updated_at:now};
-      if (a==="other-save"){ const t = ($("#ot").value||"").trim(); if (!t){ toast("Write what it should be first."); return; } patch.choice="other"; patch.other_text=t; }
-      b.disabled = true;
-      const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","open").select("id");
-      if (r.error){ toast("Not saved: "+r.error.message); b.disabled=false; return; }
-      if (!r.data?.length) toast("Someone already decided this one.");
-      else toast({approve:`Approved. Press "Write approved to Pilot" when you're ready.`,reject:"Left unmapped — it won't be suggested again.",noted:"Noted.","other-save":"Saved. A written answer needs Claude to read it before it can go into Pilot."}[a]);
-      M.other=null; const it = M.items.find(x=>x.id===id); if (it) Object.assign(it, patch);
-      loadMapping().catch(()=>{}).then(render);
+      if (a==="other-save"){
+        const t = ($("#ot").value||"").trim(); if (!t){ toast("Write what it should be first."); return; }
+        selectAnswer(id, "a:other", "Written in: "+t, {status:"decided", choice:"other", other_text:t}, true);
+        return;
+      }
+      selectAnswer(id, "a:"+a, b.textContent.replace(/^✓\s*/,"").trim(), {status:"decided", choice:a});
     });
   });
 }
@@ -1741,13 +1816,13 @@ const MT_COLS = [
   ["when","Who / when","8%", i=>i.decided_at||i.applied_at||i.created_at||""],
   ["why","Why","42%", i=>lineType(i).why||""]];
 let MT_SORT = (()=>{ try { return JSON.parse(localStorage.getItem("bmx_map_sort")) || {k:null,dir:1}; } catch(e){ return {k:null,dir:1}; } })();
-function mapTable(list, empty, canFlag){
+function mapTable(list, empty, canFlag, canUndo){
   $("#mbody").innerHTML = `<div class="bar"><input id="mq" placeholder="Search button or product" value="${esc(M.q)}" style="max-width:280px"><span class="grow"></span><span class="muted small" id="mcount"></span></div>
     <div class="tablewrap"><table style="table-layout:auto;width:100%"><thead><tr>${MT_COLS.map(([k,l,w])=>`<th class="sortable" data-mk="${k}" style="width:${w}">${l}<span class="arr">${MT_SORT.k===k?(MT_SORT.dir>0?" ▲":" ▼"):""}</span></th>`).join("")}<th style="width:6%"></th></tr></thead><tbody id="mrows"></tbody></table></div>`;
   document.querySelectorAll("[data-mk]").forEach(th=>th.onclick=()=>{
     MT_SORT = MT_SORT.k===th.dataset.mk ? {k:th.dataset.mk, dir:-MT_SORT.dir} : {k:th.dataset.mk, dir:1};
     try { localStorage.setItem("bmx_map_sort", JSON.stringify(MT_SORT)); } catch(e){}
-    mapTable(list, empty, canFlag); });
+    mapTable(list, empty, canFlag, canUndo); });
   const draw = ()=>{
     const t = M.q.toLowerCase();
     const rows = list.filter(i=>!t || (i.title+" "+(i.suggestion||"")+" "+(i.target||"")).toLowerCase().includes(t));
@@ -1767,9 +1842,10 @@ function mapTable(list, empty, canFlag){
         <td style="white-space:normal;min-width:170px">${i.status==="failed"?'<span class="tag red">Failed</span> ':""}${what}${i.applied_detail&&i.choice?`<div class="muted small">${esc(i.applied_detail)}</div>`:""}</td>
         <td>${pct(i.confidence)}</td><td class="small">${esc(who)}<div class="muted mono">${fmtTime(i.decided_at||i.applied_at||i.created_at)}</div></td>
         <td class="small" style="white-space:normal;min-width:420px;line-height:1.45">${esc(lt.why)}</td>
-        <td>${canFlag && (i.status==="robot"||i.status==="applied") && i.choice!=="wrong"?`<button class="b" data-w="${esc(i.id)}">Wrong</button>`:""}</td></tr>`; }).join("") ||
+        <td>${canFlag && (i.status==="robot"||i.status==="applied") && i.choice!=="wrong"?`<button class="b" data-w="${esc(i.id)}">Wrong</button>`:""}${canUndo && i.status==="decided"?`<button class="b" data-undo="${esc(i.id)}" title="Put it back on Needs a person. Works until the robot writes it into Pilot.">Undo</button>`:""}</td></tr>`; }).join("") ||
       `<tr><td colspan="7" class="muted">${esc(empty)}</td></tr>`;
     document.querySelectorAll("[data-w]").forEach(b=>b.onclick=()=>flagWrong(list.find(i=>i.id===b.dataset.w)));
+    document.querySelectorAll("#mrows [data-undo]").forEach(b=>b.onclick=()=>undoDecision(b.dataset.undo, b));
   };
   draw();
   $("#mq").oninput = e=>{ M.q=e.target.value; draw(); };
