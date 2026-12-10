@@ -287,7 +287,7 @@ function mapState(c){
 }
 const PASS = {premap:"3:00 am pre-map", audit:"5:00 am map + import", final:"Final map + import", manual:"Map now"};
 function jobLine(j){
-  const st = {queued:'<span class="tag amber">Waiting</span>', running:'<span class="tag blue">Running</span>', done:'<span class="tag green">Done</span>',
+  const st = {queued:'<span class="tag amber">Waiting</span>', running:'<span class="tag blue">Running</span>', done:'<span class="tag green">Run finished</span>',
     failed:'<span class="tag red">Failed</span>', held:'<span class="tag red">Held</span>', cancelled:'<span class="tag">Cancelled</span>'}[j.status]||esc(j.status);
   const imp = {waiting_click:'<span class="tag amber">Import ready — waiting for a click</span>', released:'<span class="tag blue">Import released</span>',
     imported:'<span class="tag green">Imported</span>', held:'<span class="tag red">Import held</span>', failed:'<span class="tag red">Import failed</span>'}[j.import_status]||"";
@@ -792,7 +792,7 @@ function renderDbClient(){
    buttons on the trash list, every recipe they use - and each real problem becomes a card here (mapping_items kind
    'cleanup', no audit date: it belongs to no audit day). Cards are question-library cards; approving one and pressing
    "Write approved fixes to Pilot now" writes it (mapping re-map, or the recipe rows changed in place). */
-const CLEAN_TABS = [["open","Waiting for a decision"],["decided","Approved — not written yet"],["applied","Done"],["kept","Kept as it is"]];
+const CLEAN_TABS = [["open","Waiting for a decision"],["decided","Approved — not written yet"],["applied","Carried out in Pilot"],["kept","Kept as it is"]];
 const cleanTabOf = r => r.status==="open" ? "open" : r.status==="applied" ? "applied" : r.choice==="reject" ? "kept" : r.status==="decided"||r.status==="failed" ? "decided" : null;
 function cleanCards(){
   const cards = new Map();
@@ -1245,7 +1245,7 @@ function dashCard(x, today){
     <div class="sec">Mapped</div>
     <div class="dgrid">
       ${row("Mapped by the robot", t.robot, "green")}
-      ${row("Done", t.done, "green")}
+      ${row("Mapped by a person", t.done, "green")}
     </div>
     <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canWrite?`<button class="b primary" data-writenow="${esc(x.cid)}" title="Writes the lines the robot already decided, then imports. Nothing starts on its own after 6 AM - only this button.">${unwritten.decided?`Write now: ${unwritten.decided} decided line${unwritten.decided===1?"":"s"} + import`:"Import now"}</button>`:""}${canMain?`<button class="b primary" data-mainnow="${esc(x.cid)}" title="The 5 AM pass did not run (computer off or busy). Runs it now: map + import.">Run main map + import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
   </div>`;
@@ -1347,7 +1347,7 @@ async function searchAll(){
 function statusWord(i){
   if (i.choice==="wrong") return `<span class="tag red">Flagged wrong</span>`;
   return {open:'<span class="tag amber">Needs a person</span>', decided:'<span class="tag blue">Waiting for the robot</span>',
-    robot:'<span class="tag green">Mapped by the robot</span>', applied:'<span class="tag">Done</span>', failed:'<span class="tag red">Failed</span>'}[i.status] || esc(i.status);
+    robot:'<span class="tag green">Mapped by the robot</span>', applied:(i.choice==="ask_client"?'<span class="tag amber">Asked the client</span>':'<span class="tag">Mapped by a person</span>'), failed:'<span class="tag red">Failed</span>'}[i.status] || esc(i.status);
 }
 
 /* ---------- one client, one audit ---------- */
@@ -1365,7 +1365,7 @@ function renderClientAudit(){
   const audits = [...new Set([...(c.audit && c.audit!=="all"?[c.audit]:[]), ...M.audits])].sort().reverse();
   // Dave 11/18: client questions get their OWN place, all together - not buried in the answered list
   const cq = (M.notes||[]).filter(n=>n.status==="open" && n.kind==="question" && !isOpenMod(n)).length;
-  const tabs = [["open","Needs a person",open.length],["client","Questions for the client",cq],["waiting","Waiting for the robot",waiting.length],["robot","Mapped by the robot",robot.length],["done","Done",done.length]];
+  const tabs = [["open","Needs a person",open.length],["client","Questions for the client",cq],["waiting","Waiting for the robot",waiting.length],["robot","Mapped by the robot",robot.length],["done","Mapped by a person",done.length]];
   // Dave 11/24: "I mapped these myself" works in every situation - open questions AND answers not written yet
   const unwritten = it.filter(i=>["open","decided","failed"].includes(i.status));
   const busy = cl && c.audit && c.audit!=="all" && writeJob(cl, c.audit);
@@ -1388,7 +1388,7 @@ function renderClientAudit(){
         <select id="maudit" style="max-width:220px" aria-label="Audit">${audits.map(a=>`<option value="${a}" ${a===c.audit?"selected":""}>Audit ${esc(fmtShort(a))}</option>`).join("")}
           ${c.audit===null?'<option value="" selected>No audit date</option>':""}<option value="all" ${c.audit==="all"?"selected":""}>All audits</option></select>
       </div>
-      ${openBanner(open.length, waiting.length, procBtn + finBtn +acceptBar(cl, c, open, busy) + writeNowBar(cl, c, it) + (unwritten.length && !busy ? `<button class="b" id="mclear" title="Use this when you've mapped or trashed them yourself in Pilot. They move to Done as 'done by hand in Pilot' and the robot won't write them.">I mapped these in Pilot myself</button>` : ""))}
+      ${openBanner(open.length, waiting.length, procBtn + finBtn +acceptBar(cl, c, open, busy) + writeNowBar(cl, c, it) + (unwritten.length && !busy ? `<button class="b" id="mclear" title="Use this when you've mapped or trashed them yourself in Pilot. They move to Mapped by a person, marked 'mapped by hand in Pilot', and the robot won't write them.">I mapped these in Pilot myself</button>` : ""))}
       <div class="tabs">${tabs.map(([k,l,n])=>`<button data-mt="${k}" class="${M.tab===k?"on":""}">${l} (${n})${k==="open"&&n?' <span class="tag red">'+n+'</span>':""}</button>`).join("")}</div>
     </div>
     ${cl?"":`<div class="msg info">These items came from a Pilot venue name that doesn't match a client in the Clients tab. They still work; Claude links them on the next run.</div>`}
@@ -1418,11 +1418,11 @@ function renderClientAudit(){
     if (n("open")) parts.push(`${n("open")} open question${n("open")>1?"s":""}`);
     if (n("decided")) parts.push(`${n("decided")} answer${n("decided")>1?"s":""} not written yet`);
     if (n("failed")) parts.push(`${n("failed")} Pilot didn't take`);
-    if (!confirm(`Clear ${unwritten.length} item${unwritten.length>1?"s":""} that the robot hasn't put in Pilot (${parts.join(", ")})?\n\nUse this when you've mapped or trashed them yourself in Pilot. They move to Done as "done by hand in Pilot" and the robot won't write them. It learns your answers from Pilot itself on its next run.`)) return;
+    if (!confirm(`Clear ${unwritten.length} item${unwritten.length>1?"s":""} that the robot hasn't put in Pilot (${parts.join(", ")})?\n\nUse this when you've mapped or trashed them yourself in Pilot. They move to Mapped by a person, marked "mapped by hand in Pilot", and the robot won't write them. It learns your answers from Pilot itself on its next run.`)) return;
     const btn = e.currentTarget; btn.disabled = true;
     const now = new Date().toISOString(), ids = unwritten.map(i=>i.id); let done = 0;
     for (let k=0; k<ids.length; k+=100){
-      const r = await sb.from("mapping_items").update({status:"applied", applied_at:now, applied_detail:"done by hand in Pilot",
+      const r = await sb.from("mapping_items").update({status:"applied", applied_at:now, applied_detail:"mapped by hand in Pilot",
         decided_by:S.user.email, decided_at:now, updated_at:now}).in("id", ids.slice(k,k+100)).in("status",["open","decided","failed"]).select("id");
       if (r.error){ toast("Stopped: "+r.error.message); break; }
       done += r.data.length;
@@ -1639,7 +1639,7 @@ async function undoDecision(id, btn){
   if (!M.hasOpts) delete patch.chosen;
   const r = await sb.from("mapping_items").update(patch).eq("id",id).eq("status","decided").select("id");
   if (r.error){ toast("Not undone: "+r.error.message); if (btn) btn.disabled=false; return; }
-  if (!r.data?.length){ toast("Too late to undo here: the robot has already written this one into Pilot. Use Wrong on the Done tab."); if (btn) btn.disabled=false; await loadMapping().catch(()=>{}); render(); return; }
+  if (!r.data?.length){ toast("Too late to undo here: the robot has already written this one into Pilot. Use Wrong on the Mapped by a person tab."); if (btn) btn.disabled=false; await loadMapping().catch(()=>{}); render(); return; }
   (M.recent||new Set()).delete(id);
   Object.assign(it, patch);
   toast(`Undone. "${it.title}" is back on Needs a person.`);
@@ -1984,7 +1984,7 @@ const reqLabel = t => ({run_now:"Run Now",run_all_failed:"Run All Failed",run_pr
 
 function renderQueue(){
   const name = id => S.clients.find(c=>c.id===id)?.client_display_name || (id?"(deleted client)":"");
-  const st = r => r.status==="completed"?'<span class="tag green">Done</span>':r.status==="failed"?'<span class="tag red">Failed</span>':r.status==="pending"?'<span class="tag amber">Waiting</span>':
+  const st = r => r.status==="completed"?'<span class="tag green">Pull finished</span>':r.status==="failed"?'<span class="tag red">Failed</span>':r.status==="pending"?'<span class="tag amber">Waiting</span>':
      (Date.now()-new Date(r.started_at||r.requested_at) > 2*3600e3 ? '<span class="tag">Stopped (no finish recorded)</span>' : '<span class="tag blue">Running</span>');
   $("#main").innerHTML = `<p class="muted">Every button press from the last 3 days. The server checks for new requests every minute.</p>
    <div class="tablewrap"><table><thead><tr><th>Requested</th><th>What</th><th>Client</th><th>State</th><th>Finished</th><th>Detail</th></tr></thead><tbody>
