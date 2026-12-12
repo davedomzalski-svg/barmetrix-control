@@ -369,8 +369,178 @@ function renderChanges(){
   try { if (CH.rows[0]) localStorage.setItem(CH.seenKey, CH.rows[0].created_at); } catch(e){}
 }
 
+/* ---------- Pilot changes: every row the robot changed in Pilot's database (table db_changes, STEP 14).
+   Ray Walsh 12/11: "everything it does in regards to the database gets logged"; Dave to Ray: "a comprehensive log to
+   Command Center and make that exportable". ---------- */
+const PC = {ready:true, rows:[], client:"", day:"", machine:""};
+const PC_TABLE = {Sales_Import_Mapping:"Mapping", Sales_Import_TrashList:"Trash", Recipe:"Recipe", Sales:"Sales import"};
+async function loadPilotChanges(){
+  let q = sb.from("db_changes").select("id,at,computer,client,step,pilot_table,op,row_key,label,was,now_is")
+    .order("at",{ascending:false}).limit(2000);
+  if (PC.day) q = q.gte("at", PC.day+"T00:00:00").lt("at", addDays(PC.day,1)+"T00:00:00");
+  const r = await q;
+  if (r.error){ PC.ready = !/relation|does not exist|schema cache/i.test(r.error.message); if (!PC.ready) return; throw r.error; }
+  PC.ready = true; PC.rows = r.data;
+}
+function pcFiltered(){ return PC.rows.filter(r=>(!PC.client||r.client===PC.client)&&(!PC.machine||r.computer===PC.machine)); }
+function pcExport(){
+  const head = ["When","Computer","Client","Robot step","Pilot table","Change","Button / name","What it was","What it is now","Row ID"];
+  const cell = v => `"${String(v??"").replace(/"/g,'""')}"`;
+  const lines = [head.map(cell).join(",")].concat(pcFiltered().map(r=>[fmtTime(r.at), r.computer, r.client, r.step,
+    PC_TABLE[r.pilot_table]||r.pilot_table, r.op, r.label, r.was, r.now_is, r.row_key].map(cell).join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿"+lines.join("\r\n")], {type:"text/csv"}));
+  a.download = `Pilot changes${PC.client?" - "+PC.client:""}${PC.day?" - "+PC.day:""}.csv`;
+  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+}
+function renderPilotChanges(){
+  if (!PC.ready){ $("#main").innerHTML = `<div class="msg info"><b>The Pilot change log isn't switched on in the database yet.</b> Run "STEP 14 - SUPABASE - database change log" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload this page. Until then every change is still recorded: in Drive → Barmetrix Automation → Mapping Robot → Change log, one spreadsheet per computer per day.</div>`; return; }
+  const clients = [...new Set(PC.rows.map(r=>r.client))].sort(), machines = [...new Set(PC.rows.map(r=>r.computer))].sort();
+  const list = pcFiltered();
+  const tag = op => op==="added" ? '<span class="tag green">Added</span>' : op==="removed" ? '<span class="tag red">Removed</span>' : '<span class="tag amber">Changed</span>';
+  $("#main").innerHTML = `<p class="muted">Every row the robot added, changed or removed in Pilot's database — mappings, trash, recipes and sales imports — whether it wrote straight into the database or clicked on Pilot's screen. Each line keeps the row exactly as it was and as it is now.</p>
+    <div class="bar"><input id="pcd" type="date" value="${esc(PC.day)}" style="max-width:170px">
+    <select id="pcc" style="max-width:240px"><option value="">Every client</option>${clients.map(c=>`<option ${PC.client===c?"selected":""}>${esc(c)}</option>`).join("")}</select>
+    <select id="pcm" style="max-width:200px"><option value="">Every computer</option>${machines.map(m=>`<option ${PC.machine===m?"selected":""}>${esc(m)}</option>`).join("")}</select>
+    <button id="pcx">Export to spreadsheet (${list.length})</button></div>
+    <div class="tablewrap"><table><thead><tr><th>When</th><th>Client</th><th>Robot step</th><th>What</th><th>Change</th><th>Button / name</th><th>Was</th><th>Now</th><th>Computer</th></tr></thead><tbody>
+    ${list.map(r=>`<tr><td class="mono">${fmtTime(r.at)}</td><td>${esc(r.client)}</td><td class="small">${esc(r.step||"")}</td>
+      <td>${esc(PC_TABLE[r.pilot_table]||r.pilot_table)}</td><td>${tag(r.op)}</td><td><b>${esc(r.label||"")}</b></td>
+      <td class="small" style="white-space:normal;min-width:180px">${esc(r.was||"")}</td><td class="small" style="white-space:normal;min-width:180px">${esc(r.now_is||"")}</td>
+      <td class="small">${esc(r.computer)}</td></tr>`).join("") || '<tr><td colspan="9" class="muted">No changes for this choice.</td></tr>'}
+    </tbody></table></div>`;
+  $("#pcd").onchange = async e=>{ PC.day = e.target.value; await loadPilotChanges().catch(x=>toast(x.message)); renderPilotChanges(); };
+  $("#pcc").onchange = e=>{ PC.client = e.target.value; renderPilotChanges(); };
+  $("#pcm").onchange = e=>{ PC.machine = e.target.value; renderPilotChanges(); };
+  $("#pcx").onclick = pcExport;
+}
+
+/* ---------- Audit summary (Dave 12/12): one row per audit - files pulled, mapped, imported, synced to the cloud,
+   comps & promos, client transfers. Bryan didn't see Moxy's 12/11 sales: BMX15 had imported them but never synced. */
+const SU = {day: null, status: [], sum: [], pulls: [], err: ""};
+async function loadSummary(){
+  if (!SU.day) SU.day = todayISO();
+  const [st, sm, pl] = await Promise.all([
+    sb.from("map_status").select("*").eq("audit_date", SU.day),
+    sb.from("mapping_summary").select("*").eq("audit_date", SU.day),
+    sb.from("data_pulls").select("client_id,run_date,report_type,status,trigger_type,pull_start_date,pull_end_date,error_message,completed_at,started_at").eq("run_date", SU.day)]);
+  SU.err = [st, sm, pl].filter(q=>q.error).map(q=>q.error.message).join(" · ");
+  SU.status = st.data || []; SU.sum = sm.data || []; SU.pulls = pl.data || [];
+}
+const usd = n => n==null ? "" : "$" + Number(n).toLocaleString("en-US",{minimumFractionDigits:2, maximumFractionDigits:2});
+const clockOf = ts => ts ? new Date(ts).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) : "";
+/* Pilot's sync log time is the computer's own clock with no zone - read it as this browser's local time (all Miami) */
+const syncOf = (machine, pilotName) => {
+  const m = (S.machines||[]).find(x=>x.name===machine);
+  const h = m && (m.clients_held||[]).find(x=>normName(x.name)===normName(pilotName));
+  return h && h.last_sync ? new Date(String(h.last_sync).replace("Z","")) : null;
+};
+function summaryRows(){
+  const day = SU.day, byId = new Map();
+  const ownerOf = c => { const o = POS_LOGIN_OF[c.client_display_name]; return o ? S.clients.find(x=>x.client_display_name===o) || c : c; };
+  const add = c => { if (!c) return; c = ownerOf(c); if (!byId.has(c.id)) byId.set(c.id, c); };
+  S.clients.filter(c=>scheduledOn(c, day)).forEach(add);
+  SU.status.forEach(r=>add(clientOf(r.client_id)));
+  SU.pulls.filter(p=>p.trigger_type!=="preview").forEach(p=>add(clientOf(p.client_id)));
+  return [...byId.values()].sort((a,b)=>a.client_display_name.localeCompare(b.client_display_name)).map(c=>{
+    const logins = [c, ...S.clients.filter(x=>POS_LOGIN_OF[x.client_display_name]===c.client_display_name)];
+    const rows = SU.status.filter(r=>r.client_id===c.id);
+    return {c, logins, rows, t: tally(SU.sum.filter(r=>r.client_id===c.id))};
+  });
+}
+function summaryCell(x){
+  const {c, logins, rows, t} = x, today = todayISO(), past = SU.day < today;
+  const tg = (cls, txt, tip) => `<span class="tag ${cls}" ${tip?`title="${esc(tip)}"`:""}>${esc(txt)}</span>`;
+  const line = h => `<div style="margin:2px 0">${h}</div>`;
+  // FILES PULLED - one line per POS login (Moxy: Moxy Hotel + The Naked Tomato)
+  const files = logins.map(l=>{
+    const ps = SU.pulls.filter(p=>p.client_id===l.id && p.trigger_type!=="preview")
+      .sort((a,b)=>String(b.completed_at||b.started_at).localeCompare(String(a.completed_at||a.started_at)));
+    const p = ps[0], who = logins.length>1 ? `<b>${esc(l.client_display_name)}</b> ` : "";
+    if (!p) return line(who + (SU.day>today ? tg("", "Not pulled yet") : tg(past?"red":"amber", "No pull today")));
+    const ok = p.status==="succeeded", range = p.pull_start_date ? ` ${fmtDay(p.pull_start_date)}–${fmtDay(p.pull_end_date)}` : "";
+    return line(who + tg(ok?"green":p.status==="running"?"blue":"red", (ok?"✓ Pulled":p.status==="running"?"Pulling now":"Pull failed") + range + (ok?` · ${clockOf(p.completed_at)}`:""), p.error_message||""));
+  }).join("");
+  // MAPPING
+  const un = t.open + t.failed + t.waiting, ran = rows.some(r=>r.pass!=="invoices");
+  const mapping = !ran && !un ? tg("", SU.day>today ? "Audit not done yet" : "Not mapped yet")
+    : line(un ? tg("amber", `${un} not mapped yet`) : tg("green", "✓ Everything mapped"))
+      + line(`<span class="small muted">${t.robot} by the robot · ${t.done} by a person${t.open?` · ${t.open} question${t.open===1?"":"s"} open`:""}</span>`);
+  // SALES IN PILOT - the client's import, then each extra login ADDED on top
+  // one line per Pilot client (Cosanostra + El Cuban Diner share a login), then each extra login ADDED on top
+  const legNames = logins.slice(1).map(l=>l.client_display_name);
+  const isLeg = v => legNames.some(n=>normName(n)===normName(v));
+  const own = [...new Set(rows.filter(r=>!isLeg(r.venue)).map(r=>r.venue))];
+  const venues = [...(own.length ? own : pilotsOf(c)), ...legNames];
+  const sales = venues.map(v=>{
+    const r = rows.find(z=>normName(z.venue)===normName(v));
+    const who = venues.length>1 ? `<b>${esc(v)}</b> ` : "";
+    if (!r || !r.imported_at) return line(who + (r && r.state==="failed" ? tg("red", "NOT imported", r.summary) : tg("", "Not imported yet")));
+    const si = (r.detail||{}).sales_import;
+    if (!si) return line(who + tg("green", `✓ Imported ${clockOf(r.imported_at)}`) + ` <span class="small muted">on ${esc(shortName(r.machine))}</span>`);
+    return line(who + (si.added ? tg("green", `✓ ADDED +${usd(si.added_dollars)}`) + ` <span class="small muted">now ${si.lines} lines, ${usd(si.dollars)}</span>`
+                               : tg("green", `✓ ${si.lines} lines, ${usd(si.dollars)}`))
+      + ` <span class="small muted">${clockOf(si.at||r.imported_at)} on ${esc(shortName(si.machine||r.machine))}</span>`);
+  }).join("");
+  // INVOICES IN PILOT
+  const inv = rows.map(r=>(r.detail||{}).invoice_import).filter(Boolean)[0];
+  const invTxt = rows.map(r=>(r.detail||{}).invoice_summary).filter(Boolean)[0] || "";
+  const invoices = inv ? line(tg(inv.held?"amber":"green", `✓ ${inv.count} invoice${inv.count===1?"":"s"}, ${usd(inv.dollars)}`, invTxt) + ` <span class="small muted">${clockOf(inv.at)}</span>`)
+    : /NOT imported/i.test(invTxt) ? line(tg("red", "NOT imported", invTxt))
+    : /IMPORTED (\d+) invoice/.test(invTxt) ? line(tg("green", "✓ " + invTxt.match(/IMPORTED ([^;|]+)/)[1], invTxt))
+    : c.fintech_client_pos_id ? tg("", "Not imported yet") : `<span class="small muted">No Fintech</span>`;
+  // SYNCED TO THE CLOUD - the computer that imported must sync Pilot, or nobody else sees the sales
+  const imp = rows.filter(r=>r.imported_at || (r.detail||{}).invoice_import);
+  let synced;
+  if (!imp.length) synced = `<span class="small muted">Nothing imported yet</span>`;
+  else {
+    // per Pilot client: the newest import on it (a login's ADD lands in its owner's Pilot client)
+    const pilotOf = v => isLeg(v) ? (own[0] || c.pilot_name || c.client_display_name) : v;
+    const per = new Map();
+    imp.forEach(r=>{ const p = pilotOf(r.venue), at = new Date(Math.max(new Date(r.imported_at||0), new Date(((r.detail||{}).invoice_import||{}).at||0)));
+      if (!per.has(p) || per.get(p).at < at) per.set(p, {machine:r.machine, at}); });
+    synced = [...per.entries()].map(([p, {machine, at}])=>{
+      const s = syncOf(machine, p), who = per.size>1 ? `<b>${esc(p)}</b> ` : "";
+      return line(who + (s && s >= at ? tg("green", `✓ Synced ${fmtTime(s)}`)
+        : tg("red", "NOT synced since the import", `Only ${shortName(machine)}'s Pilot has these sales. Sync ${p} in Pilot on ${shortName(machine)}.`)
+          + `<div class="small muted" style="white-space:normal;max-width:220px">Only on ${esc(shortName(machine))}${s?` · last sync ${esc(fmtTime(s))}`:""}</div>`));
+    }).join("");
+  }
+  const notYet = `<span class="small muted" title="Not connected to the Command Center yet">Not connected yet</span>`;
+  return `<tr>
+    <td><b>${esc(c.client_display_name)}</b><div class="small muted">${esc(c.map_machine ? shortName(c.map_machine) : "no computer")}</div></td>
+    <td style="white-space:normal;min-width:190px">${files}</td>
+    <td style="white-space:normal;min-width:150px">${mapping}</td>
+    <td style="white-space:normal;min-width:230px">${sales}</td>
+    <td style="white-space:normal;min-width:150px">${invoices}</td>
+    <td style="white-space:normal;min-width:170px">${synced}</td>
+    <td>${notYet}</td><td>${notYet}</td></tr>`;
+}
+function renderSummary(){
+  const rows = summaryRows(), today = todayISO();
+  const notSynced = rows.filter(x=>summaryCell(x).includes("NOT synced")).length;
+  $("#main").innerHTML = `
+    <div class="bar">
+      <button class="b" id="sup" aria-label="Previous day">‹</button>
+      <input type="date" id="sud" value="${esc(SU.day)}" style="max-width:170px">
+      <button class="b" id="sun" aria-label="Next day">›</button>
+      <button class="b" id="sut">Today</button>
+      <b style="margin-left:8px">${esc(fmtLong(SU.day))}</b>
+      <span class="grow"></span><span class="small muted">${rows.length} audit${rows.length===1?"":"s"}</span>
+    </div>
+    ${SU.err?`<div class="msg err">Some of this could not load: ${esc(SU.err)}</div>`:""}
+    ${notSynced?`<div class="banner red"><b>${notSynced} audit${notSynced===1?"":"s"} imported but not synced to the cloud</b>The sales are only in that one computer's Pilot. Anyone looking on another computer will not see them until that computer syncs the client.</div>`:""}
+    <div class="tablewrap"><table><thead><tr><th>Client</th><th>Files pulled</th><th>Mapping</th><th>Sales in Pilot</th><th>Invoices in Pilot</th><th>Synced to the cloud</th><th>Comps &amp; Promos</th><th>Client transfers</th></tr></thead><tbody>
+    ${rows.map(summaryCell).join("") || `<tr><td colspan="8" class="muted">No audits on this day.</td></tr>`}
+    </tbody></table></div>
+    <p class="small muted" style="margin-top:10px">"Sales in Pilot" is what Pilot's own Sales table showed right after the robot's import. A second POS login (The Naked Tomato for Moxy Hotel) is ADDED on top of the client's own sales.</p>`;
+  const go = async d => { SU.day = d; await loadSummary().catch(e=>toast(e.message)); renderSummary(); };
+  $("#sup").onclick = ()=>go(addDays(SU.day,-1)); $("#sun").onclick = ()=>go(addDays(SU.day,1)); $("#sut").onclick = ()=>go(todayISO());
+  $("#sud").onchange = e=>{ if (e.target.value) go(e.target.value); };
+}
+
 async function refresh(quiet){
-  try { await Promise.all([loadClients(), loadQueue(), loadMapping().catch(()=>{}), loadDb().catch(()=>{}), loadChanges().catch(()=>{})]); if (S.view==="history") await loadPulls(); render(); }
+  try { await Promise.all([loadClients(), loadQueue(), loadMapping().catch(()=>{}), loadDb().catch(()=>{}), loadChanges().catch(()=>{})]); if (S.view==="history") await loadPulls(); if (S.view==="summary") await loadSummary().catch(()=>{}); render(); }
   catch(e){ if(!quiet) toast("Could not load: "+(e.message||e)); }
 }
 function startTimer(){ clearInterval(S.timer); S.timer = setInterval(()=>{ if(!S.edit && !M.other && !M.flag && !(S.view==="mapping" && M.search) && !(S.view==="dbreview" && D.client) && document.visibilityState==="visible") refresh(true); }, 60000); }
@@ -402,12 +572,12 @@ function render(){
   const v = S.view;
   const keepY = window.scrollY;                       // the 60-second refresh must not move the page (Dave 11/24)
   $("#app").innerHTML = `<header><h1>Barmetrix Command Center</h1>
-    <nav>${[["clients","Clients"],["computers","Computers"],["mapping",`Mapping${openTotal()?` <span class="tag amber">${openTotal()}</span>`:""}`],["dbreview",`Database review${dbOpenTotal()?` <span class="tag amber">${dbOpenTotal()}</span>`:""}`],["queue","Run queue"],["history","Pull history"],["changes",`Changes${chNew()&&chSeen()?` <span class="tag blue">${chNew()}</span>`:""}`]].map(([k,l])=>`<button data-v="${k}" class="${v===k?"on":""}">${l}</button>`).join("")}</nav>
+    <nav>${[["clients","Clients"],["computers","Computers"],["mapping",`Mapping${openTotal()?` <span class="tag amber">${openTotal()}</span>`:""}`],["summary","Audit summary"],["dbreview",`Database review${dbOpenTotal()?` <span class="tag amber">${dbOpenTotal()}</span>`:""}`],["queue","Run queue"],["history","Pull history"],["pilotchanges","Pilot changes"],["changes",`Changes${chNew()&&chSeen()?` <span class="tag blue">${chNew()}</span>`:""}`]].map(([k,l])=>`<button data-v="${k}" class="${v===k?"on":""}">${l}</button>`).join("")}</nav>
     <div class="who"><span>${esc(S.user.email)}</span><button class="b" id="out" title="Signed in as ${esc(S.user.email)}">Sign out</button></div></header>
     <main id="main"></main>`;
-  document.querySelectorAll("nav button").forEach(b=>b.onclick=async()=>{ S.view=b.dataset.v; if(S.view==="computers") CM.machine=null; if(S.view==="history") await loadPulls().catch(e=>toast(e.message)); if(S.view==="mapping") await loadMapping().catch(e=>toast(e.message)); if(S.view==="dbreview") await loadDb().catch(e=>toast(e.message)); if(S.view==="changes") await loadChanges().catch(e=>toast(e.message)); render(); window.scrollTo(0,0); });
+  document.querySelectorAll("nav button").forEach(b=>b.onclick=async()=>{ S.view=b.dataset.v; if(S.view==="computers") CM.machine=null; if(S.view==="history") await loadPulls().catch(e=>toast(e.message)); if(S.view==="mapping") await loadMapping().catch(e=>toast(e.message)); if(S.view==="dbreview") await loadDb().catch(e=>toast(e.message)); if(S.view==="changes") await loadChanges().catch(e=>toast(e.message)); if(S.view==="pilotchanges") await loadPilotChanges().catch(e=>toast(e.message)); if(S.view==="summary") await loadSummary().catch(e=>toast(e.message)); render(); window.scrollTo(0,0); });
   $("#out").onclick = ()=>sb.auth.signOut();
-  if (v==="clients") renderClients(); else if (v==="computers") renderComputers(); else if (v==="mapping") renderMapping(); else if (v==="dbreview") renderDb(); else if (v==="queue") renderQueue(); else if (v==="changes") renderChanges(); else renderHistory();
+  if (v==="clients") renderClients(); else if (v==="computers") renderComputers(); else if (v==="mapping") renderMapping(); else if (v==="dbreview") renderDb(); else if (v==="queue") renderQueue(); else if (v==="changes") renderChanges(); else if (v==="pilotchanges") renderPilotChanges(); else if (v==="summary") renderSummary(); else renderHistory();
   // measure the top bar only AFTER the page is back: measuring it while the page was empty snapped the
   // browser to the top on every refresh. The frozen client bar sits right under the top bar.
   const hd = document.querySelector("header");
