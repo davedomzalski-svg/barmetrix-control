@@ -373,7 +373,8 @@ function renderChanges(){
    Ray Walsh 12/11: "everything it does in regards to the database gets logged"; Dave to Ray: "a comprehensive log to
    Command Center and make that exportable". ---------- */
 const PC = {ready:true, rows:[], client:"", day:"", machine:""};
-const PC_TABLE = {Sales_Import_Mapping:"Mapping", Sales_Import_TrashList:"Trash", Recipe:"Recipe", Sales:"Sales import"};
+const PC_TABLE = {Sales_Import_Mapping:"Mapping", Sales_Import_TrashList:"Trash", Recipe:"Recipe", Sales:"Sales import",
+  StockReceived_Import_Mapping:"Invoice mapping", StockReceived_Import_TrashList:"Invoice trash", Invoices:"Invoice import", Costing:"Cost update"};
 async function loadPilotChanges(){
   let q = sb.from("db_changes").select("id,at,computer,client,step,pilot_table,op,row_key,label,was,now_is")
     .order("at",{ascending:false}).limit(2000);
@@ -393,6 +394,31 @@ function pcExport(){
   a.download = `Pilot changes${PC.client?" - "+PC.client:""}${PC.day?" - "+PC.day:""}.csv`;
   a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
 }
+/* Undo (Dave 12/12): only sales mappings - the moves proven on Sample Client. The job goes to the computer that made the
+   change; tools/pilot/undo_change.py does it there, or refuses and says why (someone changed it since, Pilot open, ...) */
+function pcUndoJob(r){ return (S.jobs||[]).find(j=>(j.detail||{}).kind==="undo" && +(j.detail||{}).change_id===+r.id); }
+function pcUndoCell(r){
+  if (r.pilot_table!=="Sales_Import_Mapping") return '<span class="muted small" title="Only sales mappings can be undone here - change this one in Pilot">—</span>';
+  if (PC.rows.some(x=>(x.step||"").startsWith(`undo of change ${r.id} (`))) return '<span class="tag">Undone</span>';
+  const j = pcUndoJob(r);
+  if (j && ["queued","running"].includes(j.status)) return '<span class="tag blue">Undo sent</span>';
+  if (j && j.status==="failed") return `<span class="tag red" title="${esc(j.summary||"")}">Undo refused</span> <button class="small" data-undo="${r.id}">Try again</button>`;
+  return `<button class="small" data-undo="${r.id}">Undo</button>`;
+}
+async function pcUndo(id, btn){
+  const r = PC.rows.find(x=>x.id===id); if (!r) return;
+  const what = r.op==="added" ? `remove the mapping of "${r.label}" the robot added (${r.now_is})`
+             : r.op==="removed" ? `put back the mapping of "${r.label}" (${r.was})`
+             : `put "${r.label}" back to ${r.was}`;
+  if (!confirm(`Undo: ${what}?\n\n${r.computer} does it at its next check-in (within a few minutes), with Pilot closed. If anyone changed this mapping since, it refuses and says so.`)) return;
+  const cl = (S.clients||[]).find(c=>(c.pilot_name||"")===r.client || c.client_display_name===r.client);
+  if (!cl){ toast(`No Command Center client for ${r.client}`); return; }
+  btn.disabled = true;
+  const q = await sb.from("map_jobs").insert({client_id:cl.id, machine:r.computer, pass:"manual", requested_by:S.user.email,
+    audit_date:null, detail:{kind:"undo", change_id:r.id}}).select("id");
+  if (q.error){ toast("Not sent: "+q.error.message); btn.disabled=false; return; }
+  toast(`Undo sent to ${r.computer}.`); await refresh(true); renderPilotChanges();
+}
 function renderPilotChanges(){
   if (!PC.ready){ $("#main").innerHTML = `<div class="msg info"><b>The Pilot change log isn't switched on in the database yet.</b> Run "STEP 14 - SUPABASE - database change log" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload this page. Until then every change is still recorded: in Drive → Barmetrix Automation → Mapping Robot → Change log, one spreadsheet per computer per day.</div>`; return; }
   const clients = [...new Set(PC.rows.map(r=>r.client))].sort(), machines = [...new Set(PC.rows.map(r=>r.computer))].sort();
@@ -403,12 +429,13 @@ function renderPilotChanges(){
     <select id="pcc" style="max-width:240px"><option value="">Every client</option>${clients.map(c=>`<option ${PC.client===c?"selected":""}>${esc(c)}</option>`).join("")}</select>
     <select id="pcm" style="max-width:200px"><option value="">Every computer</option>${machines.map(m=>`<option ${PC.machine===m?"selected":""}>${esc(m)}</option>`).join("")}</select>
     <button id="pcx">Export to spreadsheet (${list.length})</button></div>
-    <div class="tablewrap"><table><thead><tr><th>When</th><th>Client</th><th>Robot step</th><th>What</th><th>Change</th><th>Button / name</th><th>Was</th><th>Now</th><th>Computer</th></tr></thead><tbody>
+    <div class="tablewrap"><table><thead><tr><th>When</th><th>Client</th><th>Robot step</th><th>What</th><th>Change</th><th>Button / name</th><th>Was</th><th>Now</th><th>Computer</th><th></th></tr></thead><tbody>
     ${list.map(r=>`<tr><td class="mono">${fmtTime(r.at)}</td><td>${esc(r.client)}</td><td class="small">${esc(r.step||"")}</td>
       <td>${esc(PC_TABLE[r.pilot_table]||r.pilot_table)}</td><td>${tag(r.op)}</td><td><b>${esc(r.label||"")}</b></td>
       <td class="small" style="white-space:normal;min-width:180px">${esc(r.was||"")}</td><td class="small" style="white-space:normal;min-width:180px">${esc(r.now_is||"")}</td>
-      <td class="small">${esc(r.computer)}</td></tr>`).join("") || '<tr><td colspan="9" class="muted">No changes for this choice.</td></tr>'}
+      <td class="small">${esc(r.computer)}</td><td>${pcUndoCell(r)}</td></tr>`).join("") || '<tr><td colspan="10" class="muted">No changes for this choice.</td></tr>'}
     </tbody></table></div>`;
+  document.querySelectorAll("button[data-undo]").forEach(b=>b.onclick=()=>pcUndo(+b.dataset.undo, b));
   $("#pcd").onchange = async e=>{ PC.day = e.target.value; await loadPilotChanges().catch(x=>toast(x.message)); renderPilotChanges(); };
   $("#pcc").onchange = e=>{ PC.client = e.target.value; renderPilotChanges(); };
   $("#pcm").onchange = e=>{ PC.machine = e.target.value; renderPilotChanges(); };
@@ -497,7 +524,11 @@ function summaryCell(x){
   // INVOICES IN PILOT
   const inv = rows.map(r=>(r.detail||{}).invoice_import).filter(Boolean)[0];
   const invTxt = rows.map(r=>(r.detail||{}).invoice_summary).filter(Boolean)[0] || "";
-  const invoices = inv ? line(tg(inv.held?"amber":"green", `✓ ${inv.count} invoice${inv.count===1?"":"s"}, ${usd(inv.dollars)}`, invTxt) + ` <span class="small muted">${clockOf(inv.at)}</span>`)
+  // Finish pressed is not "in Pilot": only a read-back of Pilot's database that finds every invoice is green
+  const invoices = inv ? (inv.verified===false
+      ? line(tg("red", `Not confirmed in Pilot`, inv.check||invTxt) + ` <span class="small muted">${inv.count} invoice${inv.count===1?"":"s"}, ${usd(inv.dollars)} · Finish pressed ${clockOf(inv.at)}</span>`)
+        + why((inv.check||"").split(";")[0])
+      : line(tg("green", `✓ ${inv.count} invoice${inv.count===1?"":"s"}, ${usd(inv.dollars)}`, invTxt) + ` <span class="small muted">${clockOf(inv.at)}</span>`))
     : /NOT imported/i.test(invTxt) ? line(tg("red", "NOT imported", invTxt))
     : /IMPORTED (\d+) invoice/.test(invTxt) ? line(tg("green", "✓ " + invTxt.match(/IMPORTED ([^;|]+)/)[1], invTxt))
     : c.fintech_client_pos_id ? tg("", "Not imported yet") : `<span class="small muted">No Fintech</span>`;
