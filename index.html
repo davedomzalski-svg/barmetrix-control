@@ -83,7 +83,8 @@ tr.r-amber td{background:var(--amber-bg)} tr.r-yellow td{background:var(--yellow
 td.mono,.mono{font-family:var(--mono);font-size:13px}
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;background:var(--grey-bg);color:var(--muted)}
 .tag.green{background:var(--green-bg);color:var(--green)} .tag.red{background:var(--red-bg);color:var(--red)}
-.tag.blue{background:var(--blue-bg);color:var(--blue)} .tag.amber{background:var(--amber-bg);color:var(--amber)}
+.tag.leg{background:#efe6fb;color:#6a3db8;font-weight:600}
+.tag.blue{background:var(--blue-bg);color:var(--blue)}.tag.amber{background:var(--amber-bg);color:var(--amber)}
 .muted{color:var(--muted)} .small{font-size:12px}
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;justify-content:flex-end;z-index:20}
 .drawer{background:var(--panel);width:min(680px,100%);height:100%;display:flex;flex-direction:column;box-shadow:-8px 0 30px rgba(0,0,0,.2)}
@@ -410,7 +411,7 @@ async function pcUndo(id, btn){
   const what = r.op==="added" ? `remove the mapping of "${r.label}" the robot added (${r.now_is})`
              : r.op==="removed" ? `put back the mapping of "${r.label}" (${r.was})`
              : `put "${r.label}" back to ${r.was}`;
-  if (!confirm(`Undo: ${what}?\n\n${r.computer} does it at its next check-in (within a few minutes), with Pilot closed. If anyone changed this mapping since, it refuses and says so.`)) return;
+  if (!confirm(`Undo: ${what}?\n\n${r.computer} does it within a minute when Pilot is closed there. If Pilot is open there, it waits - the bar at the top of this page lets you close Pilot and run it now. If anyone changed this mapping since, it refuses and says so.`)) return;
   const cl = (S.clients||[]).find(c=>(c.pilot_name||"")===r.client || c.client_display_name===r.client);
   if (!cl){ toast(`No Command Center client for ${r.client}`); return; }
   btn.disabled = true;
@@ -419,12 +420,46 @@ async function pcUndo(id, btn){
   if (q.error){ toast("Not sent: "+q.error.message); btn.disabled=false; return; }
   toast(`Undo sent to ${r.computer}.`); await refresh(true); renderPilotChanges();
 }
+/* Dave 12/13: "we need a 'Do it now' type of button". Undos wait while Pilot is open on their computer (someone may be
+   working in it); this bar shows what is waiting per computer, and "Close Pilot and run now" lets that computer close
+   Pilot and run them all (as "Write to Pilot now" does). A robot run in progress is never interrupted. */
+function pcWaiting(){
+  const by = {};
+  (S.jobs||[]).filter(j=>(j.detail||{}).kind==="undo" && ["queued","running"].includes(j.status))
+    .forEach(j=>(by[j.machine] = by[j.machine] || []).push(j));
+  return by;
+}
+function pcWaitBar(){
+  const by = pcWaiting(), short = m => String(m).replace(/^MIAMI-/,"");
+  return Object.entries(by).map(([m, js])=>{
+    const running = js.some(j=>j.status==="running"), asked = js.every(j=>(j.detail||{}).now || j.status==="running");
+    const why = js.map(j=>j.summary).find(s=>/^waiting/.test(s||"")) || "";
+    const state = running ? "running now" : asked ? "Run now sent - closing Pilot" :
+      /Pilot is open/.test(why) ? "waiting - Pilot is open there" : /robot run/.test(why) ? "waiting - a robot run is using Pilot" : "about to run";
+    const btn = (!asked && /Pilot is open/.test(why)) ? ` <button class="small" data-runnow="${esc(m)}">Run the Mapping Robot now on ${esc(short(m))}</button>` : "";
+    return `<div class="msg info" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b>${esc(m)}</b>
+      <span>${js.length} undo${js.length>1?"s":""} ${esc(state)}</span>${btn}</div>`;
+  }).join("");
+}
+async function pcRunNow(machine, btn){
+  const js = (pcWaiting()[machine]||[]).filter(j=>j.status==="queued");
+  if (!js.length) return;
+  if (!confirm(`Close Pilot on ${machine} and run ${js.length} waiting undo${js.length>1?"s":""} now?\n\nIf someone is working in Pilot on ${machine}, anything they haven't saved is lost. A robot run in progress is never interrupted - they wait for it.`)) return;
+  btn.disabled = true;
+  for (const j of js){
+    const q = await sb.from("map_jobs").update({detail:Object.assign({}, j.detail, {now:true, now_by:S.user.email})})
+      .eq("id", j.id).eq("status","queued").select("id");
+    if (q.error){ toast("Not sent: "+q.error.message); btn.disabled=false; return; }
+  }
+  toast(`${machine} closes Pilot and runs them within a minute.`); await refresh(true); renderPilotChanges();
+}
 function renderPilotChanges(){
   if (!PC.ready){ $("#main").innerHTML = `<div class="msg info"><b>The Pilot change log isn't switched on in the database yet.</b> Run "STEP 14 - SUPABASE - database change log" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload this page. Until then every change is still recorded: in Drive → Barmetrix Automation → Mapping Robot → Change log, one spreadsheet per computer per day.</div>`; return; }
   const clients = [...new Set(PC.rows.map(r=>r.client))].sort(), machines = [...new Set(PC.rows.map(r=>r.computer))].sort();
   const list = pcFiltered();
   const tag = op => op==="added" ? '<span class="tag green">Added</span>' : op==="removed" ? '<span class="tag red">Removed</span>' : '<span class="tag amber">Changed</span>';
   $("#main").innerHTML = `<p class="muted">Every row the robot added, changed or removed in Pilot's database — mappings, trash, recipes and sales imports — whether it wrote straight into the database or clicked on Pilot's screen. Each line keeps the row exactly as it was and as it is now.</p>
+    ${pcWaitBar()}
     <div class="bar"><input id="pcd" type="date" value="${esc(PC.day)}" style="max-width:170px">
     <select id="pcc" style="max-width:240px"><option value="">Every client</option>${clients.map(c=>`<option ${PC.client===c?"selected":""}>${esc(c)}</option>`).join("")}</select>
     <select id="pcm" style="max-width:200px"><option value="">Every computer</option>${machines.map(m=>`<option ${PC.machine===m?"selected":""}>${esc(m)}</option>`).join("")}</select>
@@ -436,6 +471,8 @@ function renderPilotChanges(){
       <td class="small">${esc(r.computer)}</td><td>${pcUndoCell(r)}</td></tr>`).join("") || '<tr><td colspan="10" class="muted">No changes for this choice.</td></tr>'}
     </tbody></table></div>`;
   document.querySelectorAll("button[data-undo]").forEach(b=>b.onclick=()=>pcUndo(+b.dataset.undo, b));
+  document.querySelectorAll("button[data-runnow]").forEach(b=>b.onclick=()=>runAll(b.dataset.runnow,
+    ((S.clients||[]).find(c=>c.map_machine===b.dataset.runnow)||S.clients[0]||{}).id, b, renderPilotChanges));
   $("#pcd").onchange = async e=>{ PC.day = e.target.value; await loadPilotChanges().catch(x=>toast(x.message)); renderPilotChanges(); };
   $("#pcc").onchange = e=>{ PC.client = e.target.value; renderPilotChanges(); };
   $("#pcm").onchange = e=>{ PC.machine = e.target.value; renderPilotChanges(); };
@@ -453,6 +490,13 @@ async function loadSummary(){
     sb.from("data_pulls").select("client_id,run_date,report_type,status,trigger_type,pull_start_date,pull_end_date,error_message,completed_at,started_at").eq("run_date", SU.day)]);
   SU.err = [st, sm, pl].filter(q=>q.error).map(q=>q.error.message).join(" · ");
   SU.status = st.data || []; SU.sum = sm.data || []; SU.pulls = pl.data || [];
+  // a second Toast login's lines are tallied from its owner's cards (Dave 12/13)
+  const owners = [...new Set(SU.status.filter(r=>isLegName(r.venue)).map(r=>r.client_id))];
+  SU.legItems = [];
+  if (owners.length){
+    const li = await sb.from("mapping_items").select("client_id,audit_date,title,status,kind").in("client_id",owners).eq("audit_date",SU.day).neq("kind","cleanup").limit(10000);
+    SU.legItems = li.error ? [] : li.data;
+  }
 }
 const usd = n => n==null ? "" : "$" + Number(n).toLocaleString("en-US",{minimumFractionDigits:2, maximumFractionDigits:2});
 const clockOf = ts => ts ? new Date(ts).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) : "";
@@ -482,7 +526,7 @@ function summaryCell(x){
     return m ? ` ${+m[1]}/${+m[2]}–${+m[4]}/${+m[5]}` : ""; };
   const why = t => t ? `<div class="small muted" style="white-space:normal;max-width:230px">${esc(String(t).slice(0,160))}</div>` : "";
   const files = logins.map(l=>{
-    const who = logins.length>1 ? `<b>${esc(l.client_display_name)}</b> ` : "";
+    const who = logins.length>1 ? (l===c ? `<b>${esc(l.client_display_name)}</b> ` : tg("leg", l.client_display_name) + " ") : "";
     const legName = l===c ? null : l.client_display_name;
     const r = rows.find(z=>z.files && !/^PREVIEW/i.test(z.files) && (legName ? normName(z.venue)===normName(legName) : !isLeg(z.venue)));
     const ps = SU.pulls.filter(p=>p.client_id===l.id && p.trigger_type!=="preview")
@@ -506,14 +550,23 @@ function summaryCell(x){
   const un = t.open + t.failed + t.waiting, ran = rows.some(r=>r.pass!=="invoices");
   const mapping = !ran && !un ? tg("", SU.day>today ? "Audit not done yet" : "Not mapped yet")
     : line(un ? tg("amber", `${un} not mapped yet`) : tg("green", "✓ Everything mapped"))
-      + line(`<span class="small muted">${t.robot} by the robot · ${t.done} by a person${t.open?` · ${t.open} question${t.open===1?"":"s"} open`:""}</span>`);
+      + line(`<span class="small muted">${legNames.length?"Both logins: ":""}${t.robot} by the robot · ${t.done} by a person${t.open?` · ${t.open} question${t.open===1?"":"s"} open`:""}</span>`);
+  // Dave 12/13: the second login's own lines, clearly (they are mapped inside the client's Pilot client)
+  const ownMain = rows.some(r=>!isLeg(r.venue) && ((r.detail||{}).passes||{}).main);
+  const legMap = legNames.map(n=>{
+    const r = rows.find(z=>normName(z.venue)===normName(n));
+    if (!r) return line(tg("leg", n) + " " + (ownMain ? tg("red", "No file - not mapped, not added") : tg("", SU.day>today ? "Not done yet" : "Not mapped yet")));
+    const lt = legTally(r, (SU.legItems||[]).filter(i=>i.client_id===c.id)), u = lt.open + lt.failed + lt.waiting;
+    return line(tg("leg", n) + " " + (r.state==="failed" ? tg("red", "Last pass failed", r.summary) : u ? tg("amber", `${u} not mapped yet`) : tg("green", "✓ Mapped")))
+      + line(`<span class="small muted">${lt.lines} lines: ${lt.robot} by the robot · ${lt.done} by a person · ${lt.before} already in Pilot${lt.open?` · ${lt.open} open`:""}</span>`);
+  }).join("");
   // SALES IN PILOT - the client's import, then each extra login ADDED on top
   // one line per Pilot client (Cosanostra + El Cuban Diner share a login), then each extra login ADDED on top
   const own = [...new Set(rows.filter(r=>!isLeg(r.venue)).map(r=>r.venue))];
   const venues = [...(own.length ? own : pilotsOf(c)), ...legNames];
   const sales = venues.map(v=>{
     const r = rows.find(z=>normName(z.venue)===normName(v));
-    const who = venues.length>1 ? `<b>${esc(v)}</b> ` : "";
+    const who = venues.length>1 ? (isLeg(v) ? tg("leg", v) + " " : `<b>${esc(v)}</b> `) : "";
     if (!r || !r.imported_at) return line(who + (r && r.state==="failed" ? tg("red", "NOT imported", r.summary) : tg("", "Not imported yet")));
     const si = (r.detail||{}).sales_import;
     if (!si) return line(who + tg("green", `✓ Imported ${clockOf(r.imported_at)}`) + ` <span class="small muted">on ${esc(shortName(r.machine))}</span>`);
@@ -536,7 +589,7 @@ function summaryCell(x){
   return `<tr>
     <td><b>${esc(c.client_display_name)}</b><div class="small muted">${esc(c.map_machine ? shortName(c.map_machine) : "no computer")}</div></td>
     <td style="white-space:normal;min-width:190px">${files}</td>
-    <td style="white-space:normal;min-width:150px">${mapping}</td>
+    <td style="white-space:normal;min-width:190px">${mapping}${legMap}</td>
     <td style="white-space:normal;min-width:230px">${sales}</td>
     <td style="white-space:normal;min-width:150px">${invoices}</td>
     <td>${notYet}</td><td>${notYet}</td></tr>`;
@@ -620,6 +673,33 @@ const shortName = n => String(n||"").replace(/^MIAMI-/,"");
    POS_LOGIN_OF: a pull-only login whose sales go into ANOTHER client's Pilot client. */
 const PILOT_CLIENTS_OF = {"Coasnostra & El Cuban Diner": ["Cosanostra", "El Cuban Diner"]};
 const POS_LOGIN_OF = {"The Naked Tomato": "Moxy Hotel"};
+/* Dave 12/13: "make sure that the mapping of the second venue, the Naked Tomato, is clearly displayed". Its lines are
+   mapped and carded under Moxy Hotel's ONE Pilot client, so the robot keeps each login's buttons on that login's status
+   row (detail.buttons) and every screen here says which login sold a line. Pilot matches names without case or '*'. */
+const bkey = s => String(s||"").toLowerCase().replace(/[*^"]/g,"").replace(/\s+/g," ").trim();
+const isLegName = v => Object.keys(POS_LOGIN_OF).some(n=>normName(n)===normName(v));
+/* {button key -> [logins that sold it]} for one client's audit, or null when the client has no second login that day */
+function loginsOf(statusRows, cid, audit){
+  const rows = (statusRows||[]).filter(r=>r.client_id===cid && r.audit_date===audit && (r.detail||{}).buttons);
+  if (!rows.some(r=>isLegName(r.venue))) return null;
+  const m = new Map();
+  rows.forEach(r=>Object.keys(r.detail.buttons).forEach(b=>{ const k = bkey(b); if (!m.has(k)) m.set(k, []); if (!m.get(k).includes(r.venue)) m.get(k).push(r.venue); }));
+  return m;
+}
+/* where each line of a second login's file stands, from the owner client's cards for that audit */
+function legTally(row, items){
+  const t = {lines:0, robot:0, done:0, open:0, waiting:0, failed:0, before:0, dollars:0};
+  const by = new Map((items||[]).filter(i=>i.kind!=="cleanup" && i.kind!=="invoice").map(i=>[bkey(i.title), i]));
+  Object.entries(((row||{}).detail||{}).buttons||{}).forEach(([b, v])=>{
+    t.lines++; t.dollars += Number((v||[])[1]||0);
+    const i = by.get(bkey(b)), s = i && i.status;
+    if (!i) t.before++; else if (s==="robot") t.robot++; else if (s==="applied") t.done++; else if (s==="open") t.open++;
+    else if (s==="decided") t.waiting++; else if (s==="failed") t.failed++; else t.before++;
+  });
+  return t;
+}
+const legTag = (logins, owner) => !logins || !logins.some(isLegName) ? ""
+  : `<span class="tag leg" title="${esc(logins.length>1 ? "Sold on both Toast logins" : `Sold on the ${logins[0]} Toast login - mapped inside ${owner||"the main client"}'s Pilot client`)}">${esc(logins.length>1 ? logins.join(" + ") : logins[0])}</span> `;
 const pilotsOf = c => c._pilot ? [c._pilot] : PILOT_CLIENTS_OF[c.client_display_name] || [c.pilot_name||c.client_display_name];
 /* One Pilot client of a shared-login row, as its own client: its computer and switch come from robot_settings
    'pilot_split' (falling back to the row's). Dave 11/24: "They are separate clients in Pilot so they are separate here." */
@@ -722,6 +802,25 @@ function renderMachineOrder(){
   document.querySelectorAll("[data-up]").forEach(b=>b.onclick=()=>move(+b.dataset.up, -1, b));
   document.querySelectorAll("[data-dn]").forEach(b=>b.onclick=()=>move(+b.dataset.dn, 1, b));
 }
+/* Dave 12/13: "a Button that would activate the Mapping Robot on the relevant computer when we want it activated".
+   One job (detail.kind run_all) for that computer: it closes Pilot there and carries out everything waiting - undos and
+   answered cards for its clients that aren't in Pilot yet. A Mapping Robot run already going is never interrupted. */
+function runAllCell(m, mine){
+  const js = (S.jobs||[]).filter(j=>j.machine===m.name && (j.detail||{}).kind==="run_all");
+  const last = js[0];
+  const busy = last && ["queued","running"].includes(last.status);
+  const res = !last ? "" : busy ? `<div class="small muted">Sent ${esc(ago(last.requested_at))} - starts within a minute</div>`
+    : `<div class="small ${last.status==="done"?"muted":"red"}" style="white-space:normal">Last run ${esc(ago(last.finished_at||last.requested_at))}: ${esc(last.summary||last.status)}</div>`;
+  return `<div style="margin-top:8px"><button class="b sm" data-runall="${esc(m.name)}" data-c="${esc((mine[0]||S.clients[0]||{}).id||"")}" ${busy?"disabled":""}>Run the Mapping Robot now</button>${res}</div>`;
+}
+async function runAll(machine, cid, btn, after){
+  if (!confirm(`Run the Mapping Robot now on ${machine}?\n\nIt closes Pilot there and carries out everything waiting: undos, and every answered card for its clients that isn't in Pilot yet (the current audit only - past audits are never touched - and clean-up cards answered in the last 2 days). If someone is working in Pilot on ${machine}, anything they haven't saved is lost. A Mapping Robot run already going is not interrupted.`)) return;
+  btn.disabled = true;
+  const q = await sb.from("map_jobs").insert({client_id:cid, machine, pass:"manual", requested_by:S.user.email, audit_date:null,
+    detail:{kind:"run_all"}}).select("id");
+  if (q.error){ toast("Not sent: "+q.error.message); btn.disabled=false; return; }
+  toast(`${machine} starts within a minute.`); await refresh(true); (after || renderComputers)();
+}
 function renderComputers(){
   if (!S.hasMapCols){ $("#main").innerHTML = `<div class="msg info">Mapping isn't switched on in the database yet.</div>`; return; }
   if (CM.machine) return renderMachineOrder();
@@ -763,7 +862,8 @@ function renderComputers(){
       <div class="small muted" style="margin-top:6px">Last seen ${esc(ago(m.last_checkin))} · Pilot ${m.pilot_running===true||String(m.pilot_running)==="True"?"open":"closed"} · robot ${esc(ver)}</div>
       <select data-mk="${esc(m.name)}" style="margin-top:8px;max-width:230px"><option value="audit" ${m.kind==="audit"?"selected":""}>Audit machine (maps clients)</option><option value="desk" ${m.kind!=="audit"?"selected":""}>Desk machine (never maps)</option></select>
       <div style="margin-top:6px"><b>${n}</b> client${n===1?"":"s"} · robot on for <b>${non}</b>${nt?` · <b>${nt}</b> tomorrow`:""}</div>
-      <button class="b sm primary" data-open-m="${esc(m.name)}" style="margin-top:8px">Clients and run order ›</button></div>`;
+      <button class="b sm primary" data-open-m="${esc(m.name)}" style="margin-top:8px">Clients and run order ›</button>
+      ${runAllCell(m, mine)}</div>`;
   };
   const row = c => {
     const head = "";
@@ -798,6 +898,7 @@ function renderComputers(){
   document.querySelectorAll("[data-cs]").forEach(th=>th.onclick=()=>{
     const k = th.dataset.cs; CM.sort = {k, dir: sk.k===k ? -sk.dir : 1}; renderComputers(); });
   document.querySelectorAll("[data-open-m]").forEach(b=>b.onclick=()=>{ CM.machine = b.dataset.openM; CM.day = addDays(todayISO(),1); renderMachineOrder(); window.scrollTo(0,0); });
+  document.querySelectorAll("[data-runall]").forEach(b=>b.onclick=()=>runAll(b.dataset.runall, b.dataset.c, b));
   const q = $("#cmq"); q.oninput = ()=>{ CM.q = q.value; const pos = q.selectionStart; renderComputers(); const n=$("#cmq"); n.focus(); n.setSelectionRange(pos,pos); };
   const rowOf = b => live.find(x=>x.id===b.dataset.c && (x._pilot||"")===(b.dataset.p||""));
   document.querySelectorAll("[data-pick]").forEach(b=>b.onclick=async()=>{
@@ -1132,6 +1233,13 @@ async function loadMapping(){
   // where each client's mapping stands (table map_status, STEP 12; written by the robot as it works)
   const ms = await sb.from("map_status").select("*").gte("audit_date",M.weekStart).lte("audit_date",end);
   M.status = ms.error ? null : ms.data;
+  // a second Toast login's card (The Naked Tomato) is tallied from its owner's cards for that audit (Dave 12/13)
+  const owners = [...new Set((M.status||[]).filter(r=>isLegName(r.venue)).map(r=>r.client_id))];
+  M.legItems = [];
+  if (owners.length){
+    const li = await sb.from("mapping_items").select("client_id,audit_date,title,status,kind").in("client_id",owners).gte("audit_date",M.weekStart).lte("audit_date",end).neq("kind","cleanup").limit(10000);
+    M.legItems = li.error ? [] : li.data;
+  }
   // Dave 11/24 (Bar Tulios cards blinking in and out): Mapping and Database Review share M.items, and refresh() loads
   // both at once - so only the screen on view may fill it, or the last load to finish wins and the cards flip
   if (M.client && S.view==="mapping") await loadClientItems();
@@ -1173,6 +1281,13 @@ async function loadClientItems(){
     if (r.data.length < 1000) break;
   }
   M.items = out;
+  // which Toast login sold each line (Moxy Hotel / The Naked Tomato) - Dave 12/13
+  M.logins = null;
+  if (c.cid && c.audit && c.audit!=="all"){
+    const s = await sb.from("map_status").select("client_id,audit_date,venue,detail").eq("client_id",c.cid).eq("audit_date",c.audit);
+    M.logins = s.error ? null : loginsOf(s.data, c.cid, c.audit);
+  }
+  if (!M.logins) M.legOnly = null;
   await loadNotes();
   const a = c.cid ? await sb.from("mapping_summary").select("audit_date").eq("client_id",c.cid)
                   : await sb.from("mapping_summary").select("audit_date").eq("venue",c.venue);
@@ -1221,7 +1336,7 @@ function libCard(i){
   const opts = Array.isArray(i.options) ? i.options : [];
   const other = M.other===i.id;
   return `<div class="row ${mod?"mod":menu?"menu":""}" data-id="${esc(i.id)}" style="flex-direction:column;gap:10px">
-    <p style="margin:0">${tag}<b>${esc(i.title)}</b></p>
+    <p style="margin:0">${tag}${loginTag(i)}<b>${esc(i.title)}</b></p>
     ${prob?`<p style="margin:0;font-weight:700;color:#9b1c1c">${esc(prob[1])}</p>`:""}
     <ul class="small" style="margin:0;padding-left:18px;white-space:normal">${b.map(([k,v])=>`<li>${k?`<b>${esc(k)}:</b> `:""}${libMark(v)}</li>`).join("")}</ul>
     <div style="display:flex;flex-direction:column;gap:8px;align-items:stretch">
@@ -1360,17 +1475,32 @@ function tally(rows){
 }
 function dayCards(day){
   const cards = new Map();
-  S.clients.filter(c=>scheduledOn(c,day)).forEach(c=>cards.set(ckey(c.id), {cid:c.id, venue:c.client_display_name, rows:[]}));
+  // a second Toast login (The Naked Tomato) gets its OWN card, tied to the client it is mapped into (Dave 12/13)
+  const legCard = (name, owner) => { if (owner && !cards.has("leg:"+name)) cards.set("leg:"+name, {leg:name, cid:owner.id, venue:owner.client_display_name, rows:[]}); };
+  S.clients.filter(c=>scheduledOn(c,day)).forEach(c=>{
+    const o = POS_LOGIN_OF[c.client_display_name];
+    if (o) legCard(c.client_display_name, S.clients.find(x=>x.client_display_name===o));
+    else cards.set(ckey(c.id), {cid:c.id, venue:c.client_display_name, rows:[]}); });
+  (M.status||[]).filter(r=>r.audit_date===day && isLegName(r.venue)).forEach(r=>legCard(Object.keys(POS_LOGIN_OF).find(n=>normName(n)===normName(r.venue)), clientOf(r.client_id)));
   M.sum.filter(r=>r.audit_date===day).forEach(r=>{
     const k = ckey(r.client_id, r.venue);
     if (!cards.has(k)) cards.set(k, {cid:r.client_id, venue:r.venue, rows:[]});
     cards.get(k).rows.push(r);
   });
   return [...cards.values()].map(x=>{ const c = x.cid && clientOf(x.cid);
+      if (x.leg){
+        const row = (M.status||[]).find(r=>r.client_id===x.cid && r.audit_date===day && normName(r.venue)===normName(x.leg));
+        const lt = legTally(row, (M.legItems||[]).filter(i=>i.client_id===x.cid && i.audit_date===day));
+        // its lines are the owner's cards too: t stays empty so no day total counts them twice
+        return Object.assign(x, {name:x.leg, client:c, legRow:row, lt, t:tally([])});
+      }
       // a shared-login row shows each Pilot client under its own name, with its own computer and switch (11/24)
       return Object.assign(x, {name: c ? (PILOT_CLIENTS_OF[c.client_display_name] ? x.venue : c.client_display_name) : x.venue,
                                client: c && viewOf(c, x.venue), t:tally(x.rows)}); })
-    .sort((a,b)=> (b.t.open+b.t.failed)-(a.t.open+a.t.failed) || a.name.localeCompare(b.name));
+    .sort((a,b)=> (b.t.open+b.t.failed)-(a.t.open+a.t.failed) || a.name.localeCompare(b.name))
+    // a second login's card sits right after the client it is mapped into
+    .reduce((out, x, _i, all)=>{ if (x.leg && all.some(y=>!y.leg && y.cid===x.cid)) return out;
+      out.push(x); if (!x.leg) out.push(...all.filter(y=>y.leg && y.cid===x.cid)); return out; }, []);
 }
 
 /* everything not in Pilot yet: open questions, answers not written yet, answers Pilot didn't take */
@@ -1379,7 +1509,55 @@ const unmappedOf = t => t.open + t.failed + t.waiting;
 const unwrittenOn = day => (M.status||[]).some(r=>r.audit_date===day && ["waiting_pilot","running","failed"].includes(r.state));
 /* Dave 11/24 ("word salad"): one card per audit, the same rows in the same places on every card.
    Name + machine; the headline count of what isn't mapped; progress; the last pass; the breakdown; one action. */
+/* Dave 12/13: the second Toast login's own card - its file, its pass, where each of its lines stands, and what it added
+   to the owner's sales. Its lines are mapped in the owner's Pilot client, so clicking opens the owner's audit showing
+   only this login's lines. */
+function legDashCard(x, today){
+  const r = x.legRow, lt = x.lt, c = x.client, owner = x.venue, d = (r||{}).detail||{}, p = d.passes||{};
+  const tm = ts => ts ? new Date(ts).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) : "";
+  const PN = {premap:"pre-map",main:"main map",after_count:"after-count map"};
+  const step = (ok, label) => `<span class="${ok?"ok":"no"}">${ok?"✓":"○"} ${esc(label)}</span>`;
+  const row = (label, n, cls, sub) => `<span class="${sub?"sub":""}">${esc(label)}</span><span class="v ${n?cls:""}">${n||""}</span>`;
+  const ownRows = (M.status||[]).filter(z=>z.client_id===x.cid && z.audit_date===M.day && !isLegName(z.venue));
+  const ownMain = ownRows.some(z=>((z.detail||{}).passes||{}).main);
+  const un = lt.open + lt.failed + lt.waiting, si = d.sales_import;
+  // the owner's main pass ran but this login has no main pass = no file: its sales are NOT in the owner's Pilot client
+  const head = !r ? (ownMain ? ["red", `No ${x.leg} file - its sales are NOT in ${owner}`] : ["grey", M.day>today ? "Audit not done yet" : "Not mapped yet"])
+    : ownMain && !p.main ? ["red", `No main pass - its sales are NOT in ${owner}`]
+    : r.state==="failed" ? ["red", "Last pass failed"]
+    : un ? ["red", `${un} line${un===1?"":"s"} not mapped yet`]
+    : r.state==="running" ? ["blue", "Mapping in progress"] : ["green", "✓ Everything's mapped"];
+  const pass = !r ? ["grey", "No pass yet"]
+    : r.state==="running" ? ["blue", `Running now: ${PN[r.pass]||r.pass}`]
+    : r.state==="waiting_pilot" ? ["amber", `Not written yet · waiting to use Pilot on ${shortName(r.machine)}`, r.summary]
+    : r.state==="failed" ? ["red", `Failed · ${PN[r.pass]||r.pass} · ${tm(r.finished_at||r.started_at)}`, r.summary]
+    : ["green", `Succeeded · ${PN[r.pass]||r.pass} · ${tm(r.finished_at||r.started_at)}`, r.summary];
+  const added = si && si.added ? `<span class="v green">+${usd(si.added_dollars)}</span>` : r && r.imported_at ? `<span class="v green">✓</span>` : `<span class="v"></span>`;
+  return `<div class="ccard dash" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(owner)}" data-leg="${esc(x.leg)}" style="border-left:4px solid #6a3db8">
+    <div class="ch"><b>${esc(x.leg)}</b>${c&&c.map_machine?`<span class="mach">${esc(c.map_machine.toUpperCase())}</span>`:""}</div>
+    <span class="small muted pos"><span class="tag leg">Second Toast login</span> mapped and imported into <b>${esc(owner)}</b></span>
+    <div class="big ${head[0]}">${esc(head[1])}</div>
+    ${r?`<div class="small muted" style="margin-top:2px">${esc(r.files||"")}</div>`:""}
+    <div class="sec">Progress</div>
+    <div class="steps">${step(p.premap,"Pre-map")}${step(p.main,"Main map")}${step(r&&r.imported_at,`Added to ${owner}`)}${step(p.after_count,"After-count")}</div>
+    <div class="sec">Last pass</div>
+    <div class="pass ${pass[0]}" title="${esc(pass[2]||"")}">${esc(pass[1])}</div>
+    <div class="sec">Its ${lt.lines} line${lt.lines===1?"":"s"}</div>
+    <div class="dgrid">
+      ${row("Needs a person", lt.open, "amber")}
+      ${row("Pilot didn't take it", lt.failed, "red")}
+      ${row("Answered, waiting for the robot", lt.waiting, "blue")}
+      ${row("Mapped by the robot", lt.robot, "green")}
+      ${row("Mapped by a person", lt.done, "green")}
+      ${row("Already mapped or trashed in Pilot", lt.before, "green")}
+    </div>
+    <div class="sec">Sales</div>
+    <div class="dgrid"><span>Added to ${esc(owner)}'s sales</span>${added}${si&&si.added?`<span class="sub">${esc(owner)} now</span><span class="v">${si.lines} lines, ${usd(si.dollars)}</span>`:""}</div>
+    <div class="act"><span class="small muted">Open to see only ${esc(x.leg)}'s lines</span></div>
+  </div>`;
+}
 function dashCard(x, today){
+  if (x.leg) return legDashCard(x, today);
   const t = x.t, c = x.client, un = unmappedOf(t), ran = x.rows.length>0;
   const cyc = c ? (CYCLES.find(y=>y[0]===c.audit_cycle)||[,""])[1] : "";
   const ms = c && mapState(c);
@@ -1421,6 +1599,7 @@ function dashCard(x, today){
   return `<div class="ccard dash" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(x.venue)}">
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
     <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):'<span class="tag red">Not linked to a client</span>'}${ms && ms.cls!=="green"?` · <span class="tag ${ms.cls}">${esc(ms.txt)}</span>`:""}</span>
+    ${c && Object.keys(POS_LOGIN_OF).some(n=>POS_LOGIN_OF[n]===c.client_display_name)?`<span class="small muted">Includes the lines of ${Object.keys(POS_LOGIN_OF).filter(n=>POS_LOGIN_OF[n]===c.client_display_name).map(n=>`<span class="tag leg">${esc(n)}</span>`).join(" ")} (its own card shows them)</span>`:""}
     <div class="big ${head[0]}">${esc(head[1])}</div>
     ${ran||t.open?`<div class="big ${t.open?"red":"green"}" style="font-size:15px;margin-top:2px">${t.open?"":"✓ "}${t.open} question${t.open===1?"":"s"} to answer</div>`:""}
     <div class="sec">Progress</div>
@@ -1470,13 +1649,13 @@ function renderMapping(){
       const cs = dayCards(d), un = cs.reduce((a,x)=>a+unmappedOf(x.t), 0), ran = cs.some(x=>x.rows.length), uw = unwrittenOn(d);
       return `<button class="day ${d===M.day?"on":""} ${d===today?"today":""}" data-day="${d}">
         <span class="dn">${esc(fmtDay(d))}${d===today?" · today":""}</span>
-        <span class="small muted">${cs.length} audit${cs.length===1?"":"s"}</span>
+        <span class="small muted">${cs.filter(x=>!x.leg).length} audit${cs.filter(x=>!x.leg).length===1?"":"s"}</span>
         ${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}
         ${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}</button>`; }).join("")}</div>
     ${earlier.size?`<div class="banner amber"><b>Still open from earlier audits</b>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${[...earlier.values()].map(e=>{ const t = tally(e.rows), c = e.cid && clientOf(e.cid);
         return `<button class="b" data-ec="${esc(e.cid||"")}" data-ev="${esc(e.venue)}" data-ea="${esc(e.audit||"")}">${esc(c?c.client_display_name:e.venue)} · ${e.audit?esc(fmtDay(e.audit)):"no date"} · ${t.open+t.failed+t.waiting} open</button>`; }).join("")}</div></div>`:""}
-    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.length} audit${cards.length===1?"":"s"}${(()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
+    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.filter(x=>!x.leg).length} audit${cards.filter(x=>!x.leg).length===1?"":"s"}${(()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
       ${(()=>{ const n = M.sum.filter(r=>r.audit_date===M.day && r.status==="open").reduce((a,r)=>a+r.n,0);
         return n?`<button class="b" id="mclear" style="margin-left:10px;font-size:13px" title="Deletes every unanswered question for this day. Nothing changes in Pilot.">Clear all ${n} unanswered question${n===1?"":"s"}</button>`:""; })()}</h2>
     <div class="ccards">${cards.map(x=>dashCard(x, today)).join("") || `<div class="muted">No audits on this day.</div>`}</div>
@@ -1484,7 +1663,7 @@ function renderMapping(){
   $("#wkp").onclick = ()=>moveWeek(-7); $("#wkn").onclick = ()=>moveWeek(7);
   $("#wkt").onclick = ()=>{ M.weekStart = mondayOf(todayISO()); M.day = todayISO(); reloadBoard(); };
   document.querySelectorAll("[data-day]").forEach(b=>b.onclick=()=>{ M.day=b.dataset.day; renderMapping(); });
-  document.querySelectorAll("[data-cc]").forEach(b=>{ const go = ()=>openClient(b.dataset.cc||null, b.dataset.cv, M.day);
+  document.querySelectorAll("[data-cc]").forEach(b=>{ const go = ()=>openClient(b.dataset.cc||null, b.dataset.cv, M.day, b.dataset.leg||null);
     b.onclick = go; b.onkeydown = e=>{ if (e.target===b && (e.key==="Enter"||e.key===" ")){ e.preventDefault(); go(); } }; });
   // Dave 11/24: no blind "Map now" on the board - the only run button is "the count is in", and it asks first
   document.querySelectorAll("[data-aftercount]").forEach(b=>b.onclick=e=>{ e.stopPropagation(); const c = clientOf(b.dataset.aftercount);
@@ -1515,8 +1694,8 @@ function renderMapping(){
 }
 function moveWeek(n){ M.weekStart = addDays(M.weekStart,n); M.day = addDays(M.day,n); reloadBoard(); }
 async function reloadBoard(){ try{ await loadMapping(); }catch(e){ toast(e.message); } render(); }
-async function openClient(cid, venue, audit){
-  M.client = {cid, venue, audit}; M.other = null; M.q = ""; M.recent = new Set();
+async function openClient(cid, venue, audit, leg){
+  M.client = {cid, venue, audit}; M.other = null; M.q = ""; M.recent = new Set(); M.legOnly = leg || null;
   try{ await loadClientItems(); }catch(e){ toast(e.message); }
   M.tab = M.items.some(i=>i.status==="open") ? "open" : M.items.some(i=>i.status==="failed") ? "robot" : M.items.some(i=>i.status==="decided") ? "waiting" : "robot";
   render(); window.scrollTo(0,0);
@@ -1546,7 +1725,15 @@ function statusWord(i){
 /* ---------- one client, one audit ---------- */
 function renderClientAudit(){
   const c = M.client, cl = c.cid && viewOf(clientOf(c.cid), c.venue), name = cl ? (cl._pilot || cl.client_display_name) : c.venue;
-  const it = M.items;
+  // Dave 12/13: a second Toast login's lines only (The Naked Tomato inside Moxy Hotel), or every line
+  const legs = M.logins ? [...new Set([...M.logins.values()].flat().filter(isLegName))] : [];
+  const soldOn = (i, l) => (M.logins && M.logins.get(bkey(i.title)) || []).some(x=>normName(x)===normName(l));
+  const it = M.legOnly ? M.items.filter(i=>soldOn(i, M.legOnly)) : M.items;
+  const legBar = legs.length ? `<div class="chips" style="margin:8px 0 4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="small muted">Lines from:</span>
+      <button class="b sm ${M.legOnly?"":"primary"}" data-legf="">Both Toast logins (${M.items.length})</button>
+      ${legs.map(l=>`<button class="b sm ${M.legOnly===l?"primary":""}" data-legf="${esc(l)}">${esc(l)} only (${M.items.filter(i=>soldOn(i,l)).length})</button>`).join("")}
+      <span class="small muted">${esc(legs.join(", "))} ${legs.length>1?"are":"is"} a second Toast login mapped and imported into ${esc(name)}; its lines carry a purple tag.</span></div>` : "";
   const open = it.filter(i=>i.status==="open");
   /* Bryan 12/10: an answer must not vanish the moment it's pressed - it stays where it was, greyed, with Undo,
      until he leaves this audit (it's on "Waiting for the robot" too, with Undo, until the robot writes it) */
@@ -1581,6 +1768,7 @@ function renderClientAudit(){
         <select id="maudit" style="max-width:220px" aria-label="Audit">${audits.map(a=>`<option value="${a}" ${a===c.audit?"selected":""}>Audit ${esc(fmtShort(a))}</option>`).join("")}
           ${c.audit===null?'<option value="" selected>No audit date</option>':""}<option value="all" ${c.audit==="all"?"selected":""}>All audits</option></select>
       </div>
+      ${legBar}
       ${openBanner(open.length, waiting.length, procBtn + finBtn +acceptBar(cl, c, open, busy) + writeNowBar(cl, c, it) + (unwritten.length && !busy ? `<button class="b" id="mclear" title="Use this when you've mapped or trashed them yourself in Pilot. They move to Mapped by a person, marked 'mapped by hand in Pilot', and the robot won't write them.">I mapped these in Pilot myself</button>` : ""))}
       <div class="tabs">${tabs.map(([k,l,n])=>`<button data-mt="${k}" class="${M.tab===k?"on":""}">${l} (${n})${k==="open"&&n?' <span class="tag red">'+n+'</span>':""}</button>`).join("")}</div>
     </div>
@@ -1626,6 +1814,7 @@ function renderClientAudit(){
   });
   $("#maudit").onchange = async e=>{ M.client.audit = e.target.value===""?null:e.target.value; try{ await loadClientItems(); }catch(er){ toast(er.message); } renderClientAudit(); };
   document.querySelectorAll("[data-mt]").forEach(b=>b.onclick=()=>{ M.tab=b.dataset.mt; M.other=null; renderClientAudit(); });
+  document.querySelectorAll("[data-legf]").forEach(b=>b.onclick=()=>{ M.legOnly=b.dataset.legf||null; M.other=null; renderClientAudit(); });
   if (M.tab==="open") mapOpen(shown);
   else if (M.tab==="client"){ $("#mbody").innerHTML = notesPanel(true); wireNotes(); }
   else if (M.tab==="waiting") mapTable(waiting, "Nothing waiting. Decisions show here until the robot's next run carries them out.", false, true);
@@ -1812,7 +2001,7 @@ function answerWord(i){
 }
 function doneCardHTML(i){
   return `<div class="row" data-id="${esc(i.id)}" data-done="1" style="opacity:.75;background:var(--bg2,#f4f4f5);flex-wrap:wrap;align-items:center;gap:12px">
-    <p style="margin:0;flex:1;min-width:240px"><b>${esc(i.title)}</b><br><span class="small">Answered: <b>${esc(answerWord(i))}</b></span>
+    <p style="margin:0;flex:1;min-width:240px">${loginTag(i)}<b>${esc(i.title)}</b><br><span class="small">Answered: <b>${esc(answerWord(i))}</b></span>
       <span class="muted small">· waiting for the robot</span></p>
     <button class="b" data-undo="${esc(i.id)}">Undo</button></div>`;
 }
@@ -1839,6 +2028,7 @@ async function undoDecision(id, btn){
   await loadMapping().catch(()=>{}); render();
 }
 const keepShown = id => { (M.recent = M.recent || new Set()).add(id); };
+const loginTag = i => S.view==="mapping" && M.client && M.logins ? legTag(M.logins.get(bkey(i.title)), M.client.venue) : "";
 function cardHTML(i){
   if (i.status==="decided") return doneCardHTML(i);
   if (isLib(i.reason)) return libCard(i);
@@ -1849,7 +2039,7 @@ function cardHTML(i){
   const askBtn = M.hasNotes && i.client_id ? `<button class="b" data-a="ask">Ask the client</button>` : "";
   const [tag, why] = lineTag(i.reason);
   if (!opts.length && (i.options||[]).length) return `<div class="row ${side}" data-id="${esc(i.id)}" style="flex-direction:column;gap:10px">
-    <p>${tag}<b>${esc(i.title)}</b><br><span class="muted small" style="white-space:normal">${esc(why)}</span></p>
+    <p>${tag}${loginTag(i)}<b>${esc(i.title)}</b><br><span class="muted small" style="white-space:normal">${esc(why)}</span></p>
     <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">${askBtn}
       <button class="b" data-a="reject">Leave it unmapped</button>
       <a href="#" class="small" data-a="other" style="color:var(--muted)">Something different? Write it in</a></div>
@@ -1858,7 +2048,7 @@ function cardHTML(i){
       <div style="margin-top:8px;display:flex;gap:8px"><button class="b primary" data-a="other-save">Save</button><button class="b" data-a="other-cancel">Cancel</button></div></div>`:""}
   </div>`;
   if (opts.length) return `<div class="row ${side}" data-id="${esc(i.id)}" style="flex-direction:column;gap:10px">
-    <p>${tag}<b>${esc(i.title)}</b><br><span class="muted small" style="white-space:normal">${esc(why)}</span></p>
+    <p>${tag}${loginTag(i)}<b>${esc(i.title)}</b><br><span class="muted small" style="white-space:normal">${esc(why)}</span></p>
     <div style="display:flex;flex-direction:column;gap:8px;align-items:stretch">
       ${opts.map((o,k)=>`<button class="b ${k===0?"primary":""}" style="text-align:left" data-opt="${k}">${esc(o.label)}</button>`).join("")}
     </div>
@@ -2031,7 +2221,7 @@ function mapTable(list, empty, canFlag, canUndo){
         i.choice==="reject" ? "Rejected" : i.choice==="noted" ? "Noted" : esc(i.suggestion||i.applied_detail||"");
       const lt = lineType(i);
       // Dave 11/22: "I need 'Why' to have a lot of space. There are sentences there I need to read."
-      return `<tr style="cursor:default"><td style="white-space:normal;min-width:160px"><b>${esc(i.title)}</b></td><td>${typeTag(lt)}</td>
+      return `<tr style="cursor:default"><td style="white-space:normal;min-width:160px">${loginTag(i)}<b>${esc(i.title)}</b></td><td>${typeTag(lt)}</td>
         <td style="white-space:normal;min-width:170px">${i.status==="failed"?'<span class="tag red">Failed</span> ':""}${what}${i.applied_detail&&i.choice?`<div class="muted small">${esc(i.applied_detail)}</div>`:""}</td>
         <td>${pct(i.confidence)}</td><td class="small">${esc(who)}<div class="muted mono">${fmtTime(i.decided_at||i.applied_at||i.created_at)}</div></td>
         <td class="small" style="white-space:normal;min-width:420px;line-height:1.45">${esc(lt.why)}</td>
