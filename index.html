@@ -2318,6 +2318,7 @@ function renderClients(){
     ${active.length?`<div class="banner blue"><b>In the queue (${active.length})</b>${active.map(r=>`${esc(reqLabel(r.request_type))}${r.client_id?" — "+esc(name(r.client_id)):""} <span class="muted">(${r.status==="running"?"running":"waiting"})</span>`).join(" · ")}</div>`:""}
     <div class="bar"><input id="q" placeholder="Search clients" style="max-width:260px"><span class="grow"></span>
       <button class="b" id="tom">Pull All Files for Tomorrow</button>
+      <button class="b" id="tmap">Pull and Map Tomorrow</button>
       <button class="b" id="raf">Run All Failed</button>
       <button class="b primary" id="add">Add client</button></div>
     <div class="tablewrap tall"><table><thead><tr>${clCols().map(([k,l])=>`<th class="sortable" data-k="${k}">${l}<span class="arr">${CL_SORT.k===k?(CL_SORT.dir>0?" ▲":" ▼"):""}</span></th>`).join("")}</tr></thead>
@@ -2361,6 +2362,23 @@ function renderClients(){
   $("#raf").onclick = ()=>confirmPanel("Run All Failed", `Re-runs every failed client (${failed.length} now: ${failed.map(c=>c.client_display_name).join(", ")||"none"}). Fintech runs first for clients that have it. Starts within about a minute.`, "Run All Failed", async()=>{ await queue({request_type:"run_all_failed"}); });
   $("#tom").onclick = ()=>{ const t = addDays(todayISO(),1); const due = cs.filter(c=>c.status==="active" && c.next_due_date===t && c.last_pulled_date);
     confirmPanel("Pull All Files for Tomorrow", `Preview pull for every client whose next audit is ${fmtLong(t)} (${due.length}: ${due.map(c=>c.client_display_name).join(", ")||"none"}). Files only — no dates or statuses change.`, "Pull the files", async()=>{ await queue({request_type:"run_all_tomorrow"}); }); };
+  /* Dave 12/13: "I need a button ... to run the mappings for the next day ... then I could just click it and get back to
+     the answer cards when I can." Pulls tomorrow's files (as above), then each robot-on client's 1 AM-style mapping
+     pass runs on its own computer as soon as ITS pull has finished. Nothing is imported; no dates change. */
+  $("#tmap").onclick = ()=>{ const t = addDays(todayISO(),1);
+    const due = cs.filter(c=>c.status==="active" && c.next_due_date===t && c.last_pulled_date);
+    const map = due.filter(c=>c.map_enabled && c.map_machine && !partOf(c));
+    const off = due.filter(c=>!map.includes(c) && !partOf(c));
+    confirmPanel("Pull and Map Tomorrow", `Pulls the files for every client whose next audit is ${fmtLong(t)} (${due.length}), then the Mapping Robot maps each one on its own computer as soon as its files are in: ${map.map(c=>`${c.client_display_name} (${shortName(c.map_machine)})`).join(", ")||"none"}.${off.length?` Not mapped (robot off or no computer): ${off.map(c=>c.client_display_name).join(", ")}.`:""} Answer cards appear as each finishes. Nothing is imported; no dates change. The Mapping Robot never closes a Pilot someone is working in - if Pilot is open on one of those computers, check that client's cards afterward.`, "Pull and map", async()=>{
+      await queue({request_type:"run_all_tomorrow"}, true);
+      const since = new Date().toISOString();
+      for (const c of map){
+        const r = await sb.from("map_jobs").insert({client_id:c.id, machine:c.map_machine, pass:"manual", requested_by:S.user.email,
+          audit_date:t, detail:{kind:"map", pass:"premap", after_pull_since:since}}).select("id");
+        if (r.error) throw r.error;
+      }
+      toast(`Pulling tomorrow's files; ${map.length} client(s) map as their files arrive.`);
+    }); };
 }
 
 const reqLabel = t => ({run_now:"Run Now",run_all_failed:"Run All Failed",run_preview:"Preview pull",run_all_tomorrow:"Pull All Files for Tomorrow",run_all_today:"3:00 AM pull (today's audits)"}[t]||t);
