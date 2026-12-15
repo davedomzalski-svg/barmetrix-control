@@ -1216,7 +1216,8 @@ const ITEM_COLS = "id,venue,client_id,audit_date,kind,title,suggestion,reason,ta
 const ckey = (cid,venue) => cid ? "c:"+cid : "v:"+venue;
 const clientOf = cid => S.clients.find(c=>c.id===cid);
 const isWaiting = r => r.status==="decided" || (r.flagged && (r.status==="robot"||r.status==="applied"));
-const openTotal = () => M.sum.filter(r=>r.status==="open" && r.audit_date).reduce((a,r)=>a+r.n,0);
+// Dave 12/15: past days are closed - the tab counts only today's (and later) open questions
+const openTotal = () => M.sum.filter(r=>r.status==="open" && r.audit_date && r.audit_date >= todayISO()).reduce((a,r)=>a+r.n,0);
 
 async function loadMapping(){
   const end = addDays(M.weekStart,6);
@@ -1521,6 +1522,11 @@ function legDashCard(x, today){
   const ownRows = (M.status||[]).filter(z=>z.client_id===x.cid && z.audit_date===M.day && !isLegName(z.venue));
   const ownMain = ownRows.some(z=>((z.detail||{}).passes||{}).main);
   const un = lt.open + lt.failed + lt.waiting, si = d.sales_import;
+  // Dave 12/15: a past day is closed
+  if (M.day < today) return `<div class="ccard dash leg" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(x.venue)}" data-leg="${esc(x.leg)}">
+    <div class="ch"><b>${esc(x.leg)}</b></div><div class="big grey">Day closed</div>
+    <div class="sec">Progress</div><div class="steps">${step(p.premap,"Pre-map")}${step(p.main,"Main map")}${step(!!(si&&si.added),"Imported")}${step(p.after_count,"After-count")}</div>
+  </div>`;
   // the owner's main pass ran but this login has no main pass = no file: its sales are NOT in the owner's Pilot client
   const head = !r ? (ownMain ? ["red", `No ${x.leg} file - its sales are NOT in ${owner}`] : ["grey", M.day>today ? "Audit not done yet" : "Not mapped yet"])
     : ownMain && !p.main ? ["red", `No main pass - its sales are NOT in ${owner}`]
@@ -1596,6 +1602,14 @@ function dashCard(x, today){
   const late = M.day===today && new Date().getHours() >= 6;
   const canMain = c && c.map_enabled && c.map_machine && !P("main") && !unwritten && late && !live && !run;
   const machine = ms && ms.cls==="green" ? `<span class="mach">${esc(c.map_machine.toUpperCase())}</span>` : "";
+  // Dave 12/15: a past day is closed - no open counts, no red, no buttons to go back and work it
+  if (M.day < today) return `<div class="ccard dash" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(x.venue)}">
+    <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
+    <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):""}</span>
+    <div class="big grey">Day closed</div>
+    <div class="sec">Progress</div>
+    <div class="steps">${step(P("premap"),"Pre-map")}${step(P("main"),"Main map")}${step(imported,"Imported")}${step(P("after_count"),"After-count")}</div>
+  </div>`;
   return `<div class="ccard dash" role="button" tabindex="0" data-cc="${esc(x.cid||"")}" data-cv="${esc(x.venue)}">
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
     <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):'<span class="tag red">Not linked to a client</span>'}${ms && ms.cls!=="green"?` · <span class="tag ${ms.cls}">${esc(ms.txt)}</span>`:""}</span>
@@ -1626,13 +1640,9 @@ function renderMapping(){
   if (!M.ready){ $("#main").innerHTML = `<div class="msg info"><b>The day-by-day Mapping board isn't switched on in the database yet.</b> Run "STEP 5 - SUPABASE - mapping by audit day" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload this page.</div>`; return; }
   if (M.client) return renderClientAudit();
   const today = todayISO(), days = [...Array(7)].map((_,i)=>addDays(M.weekStart,i));
-  const earlier = new Map();
-  // items with no audit date are the Database Review tab's cleanup findings (Dave 11/22) - never an "earlier audit"
-  M.sum.filter(r=>(r.status==="open"||r.status==="failed"||isWaiting(r)) && r.audit_date && r.audit_date < M.weekStart).forEach(r=>{
-    const k = ckey(r.client_id,r.venue)+"|"+r.audit_date;
-    if (!earlier.has(k)) earlier.set(k, {cid:r.client_id, venue:r.venue, audit:r.audit_date, rows:[]});
-    earlier.get(k).rows.push(r);
-  });
+  // Dave 12/15: "once a day is done, it is done ... I am never going back to yesterday." A past day shows "Day closed":
+  // no counts, no "still open from earlier audits" list, no buttons to work it. (Until the robot writes the tables itself.)
+  const closed = d => d < today;
   const cards = dayCards(M.day);
   $("#main").innerHTML = `
     <div class="bar">
@@ -1650,14 +1660,11 @@ function renderMapping(){
       return `<button class="day ${d===M.day?"on":""} ${d===today?"today":""}" data-day="${d}">
         <span class="dn">${esc(fmtDay(d))}${d===today?" · today":""}</span>
         <span class="small muted">${cs.filter(x=>!x.leg).length} audit${cs.filter(x=>!x.leg).length===1?"":"s"}</span>
-        ${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}
-        ${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}</button>`; }).join("")}</div>
-    ${earlier.size?`<div class="banner amber"><b>Still open from earlier audits</b>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${[...earlier.values()].map(e=>{ const t = tally(e.rows), c = e.cid && clientOf(e.cid);
-        return `<button class="b" data-ec="${esc(e.cid||"")}" data-ev="${esc(e.venue)}" data-ea="${esc(e.audit||"")}">${esc(c?c.client_display_name:e.venue)} · ${e.audit?esc(fmtDay(e.audit)):"no date"} · ${t.open+t.failed+t.waiting} open</button>`; }).join("")}</div></div>`:""}
-    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.filter(x=>!x.leg).length} audit${cards.filter(x=>!x.leg).length===1?"":"s"}${(()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
+        ${closed(d) ? (cs.filter(x=>!x.leg).length ? `<span class="tag">Day closed</span>` : "") : `${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}
+        ${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}`}</button>`; }).join("")}</div>
+    <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.filter(x=>!x.leg).length} audit${cards.filter(x=>!x.leg).length===1?"":"s"}${closed(M.day) ? (cards.length ? " · day closed" : "") : (()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
       ${(()=>{ const n = M.sum.filter(r=>r.audit_date===M.day && r.status==="open").reduce((a,r)=>a+r.n,0);
-        return n?`<button class="b" id="mclear" style="margin-left:10px;font-size:13px" title="Deletes every unanswered question for this day. Nothing changes in Pilot.">Clear all ${n} unanswered question${n===1?"":"s"}</button>`:""; })()}</h2>
+        return n && !closed(M.day)?`<button class="b" id="mclear" style="margin-left:10px;font-size:13px" title="Deletes every unanswered question for this day. Nothing changes in Pilot.">Clear all ${n} unanswered question${n===1?"":"s"}</button>`:""; })()}</h2>
     <div class="ccards">${cards.map(x=>dashCard(x, today)).join("") || `<div class="muted">No audits on this day.</div>`}</div>
     </div><div id="mresults"></div>`;
   $("#wkp").onclick = ()=>moveWeek(-7); $("#wkn").onclick = ()=>moveWeek(7);
