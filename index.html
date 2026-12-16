@@ -834,7 +834,8 @@ function renderComputers(){
      (Dave 11/24). Blanks (no next audit, no computer) always go to the bottom, in either direction. */
   const byName = (a,b)=>a.client_display_name.localeCompare(b.client_display_name, "en", {sensitivity:"base"});
   const CM_KEY = {client: c=>c.client_display_name.toLowerCase(), next: c=>c.next_due_date||"",
-    robot: c=>partOf(c) ? "" : c.map_enabled ? "0" : "1", machine: c=>partOf(c) ? "" : shortName(c.map_machine||"").toLowerCase()};
+    robot: c=>partOf(c) ? "" : c.map_enabled ? "0" : "1", machine: c=>partOf(c) ? "" : shortName(c.map_machine||"").toLowerCase(),
+    finish: c=>partOf(c) ? "" : c.last_pulled_date===todayISO() ? "0" : "1"};
   const sk = CM.sort || {k:"client", dir:1}, keyOf = CM_KEY[sk.k] || CM_KEY.client;
   const rows = live.filter(c=>!t || c.client_display_name.toLowerCase().includes(t))
     .sort((a,b)=>{ const x = keyOf(a), y = keyOf(b);
@@ -842,10 +843,8 @@ function renderComputers(){
       if (!x) return 1; if (!y) return -1;
       return x.localeCompare(y, "en", {numeric:true, sensitivity:"base"})*sk.dir; });   // BMX4 before BMX14
   const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"],["finish","Finish today"]];
-  CM_KEY.finish = c => partOf(c) ? "" : c.last_pulled_date===todayISO() ? "0" : "1";
-  tip.finish = ["today's audits first","today's audits last"];
   const arrow = k => sk.k===k ? (sk.dir>0?" ▲":" ▼") : " ↕";
-  const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"]};
+  const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"], finish:["today's audits first","today's audits last"]};
   const card = m => {
     const on = Date.now()-new Date(m.last_checkin) <= MACHINE_FRESH;
     const ver = (/robot (?:source \(published )?([\d.-]+)/.exec(m.agent_version||"")||[])[1] || "—";
