@@ -842,9 +842,9 @@ function renderComputers(){
       if (x===y) return byName(a,b);
       if (!x) return 1; if (!y) return -1;
       return x.localeCompare(y, "en", {numeric:true, sensitivity:"base"})*sk.dir; });   // BMX4 before BMX14
-  const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"],["finish","Finish today"]];
+  const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"],["finish","Reason, map + import"]];
   const arrow = k => sk.k===k ? (sk.dir>0?" ▲":" ▼") : " ↕";
-  const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"], finish:["today's audits first","today's audits last"]};
+  const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"], finish:["today's audits first","today's audits last"]};   // header frozen: .tablewrap.tall (Dave 12/16)
   const card = m => {
     const on = Date.now()-new Date(m.last_checkin) <= MACHINE_FRESH;
     const ver = (/robot (?:source \(published )?([\d.-]+)/.exec(m.agent_version||"")||[])[1] || "—";
@@ -898,8 +898,8 @@ function renderComputers(){
     if (live) return `<span class="tag blue">${live.status==="running"?"Running now":"Queued"}</span>`;
     if (!c.map_enabled) return `<span class="muted small">Robot off</span>`;
     if (!c.map_machine) return `<span class="muted small">Pick a computer</span>`;
-    if (c.last_pulled_date!==today) return `<span class="muted small">No audit files today</span>`;
-    return `<button class="b sm primary" data-finish="${esc(c.id)}" data-p="${esc(c._pilot||"")}" title="Reason, map and import today's audit now">Reason, map + import</button>`;
+    if (c.last_pulled_date!==today) return `<span class="muted small" title="The button appears on the day this client's audit files are pulled">No audit today</span>`;
+    return `<button class="b sm primary" data-finish="${esc(c.id)}" data-p="${esc(c._pilot||"")}" title="Reason, map and import today's audit now">Run now</button>`;
   };
   $("#main").innerHTML = `
     <div class="bar" style="align-items:baseline"><h2 style="margin:0;font-size:22px">Computers — who maps what</h2>
@@ -907,7 +907,7 @@ function renderComputers(){
     <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px">${ms.map(card).join("") || '<span class="muted">No robot computer has checked in yet.</span>'}</div>
     <div class="bar"><input id="cmq" placeholder="Find a client" value="${esc(CM.q)}" style="max-width:280px">
       <span class="muted small">Click a computer to choose who maps the client. The switch turns the robot on or off for that client.</span></div>
-    <div class="tablewrap"><table style="min-width:760px"><thead><tr>${cols.map(([k,l])=>`<th class="sortable ${sk.k===k?"on":""}" data-cs="${k}" aria-sort="${sk.k===k?(sk.dir>0?"ascending":"descending"):"none"}" title="${sk.k===k?"Sorted "+tip[k][sk.dir>0?0:1]+" - click to reverse":"Click to sort by "+l.toLowerCase()}">${l}<span class="arr ${sk.k===k?"":"hint"}">${arrow(k)}</span></th>`).join("")}</tr></thead>
+    <div class="tablewrap tall"><table style="min-width:760px"><thead><tr>${cols.map(([k,l])=>`<th class="sortable ${sk.k===k?"on":""}" data-cs="${k}" aria-sort="${sk.k===k?(sk.dir>0?"ascending":"descending"):"none"}" title="${sk.k===k?"Sorted "+tip[k][sk.dir>0?0:1]+" - click to reverse":"Click to sort by "+l.toLowerCase()}">${l}<span class="arr ${sk.k===k?"":"hint"}">${arrow(k)}</span></th>`).join("")}</tr></thead>
       <tbody>${rows.map(row).join("") || '<tr><td colspan="4" class="muted">No clients.</td></tr>'}</tbody></table></div>`;
   document.querySelectorAll("[data-cs]").forEach(th=>th.onclick=()=>{
     const k = th.dataset.cs; CM.sort = {k, dir: sk.k===k ? -sk.dir : 1}; renderComputers(); });
