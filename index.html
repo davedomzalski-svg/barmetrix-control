@@ -841,7 +841,9 @@ function renderComputers(){
       if (x===y) return byName(a,b);
       if (!x) return 1; if (!y) return -1;
       return x.localeCompare(y, "en", {numeric:true, sensitivity:"base"})*sk.dir; });   // BMX4 before BMX14
-  const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"]];
+  const cols = [["client","Client"],["next","Next audit"],["robot","Robot"],["machine","Mapped on"],["finish","Finish today"]];
+  CM_KEY.finish = c => partOf(c) ? "" : c.last_pulled_date===todayISO() ? "0" : "1";
+  tip.finish = ["today's audits first","today's audits last"];
   const arrow = k => sk.k===k ? (sk.dir>0?" ▲":" ▼") : " ↕";
   const tip = {client:["A to Z","Z to A"], next:["soonest first","latest first"], robot:["robot on first","robot off first"], machine:["A to Z by computer","Z to A by computer"]};
   const card = m => {
@@ -870,7 +872,7 @@ function renderComputers(){
     const parent = partOf(c);
     if (parent) return `<tr style="cursor:default"><td><b>${esc(c.client_display_name)}</b></td>
       <td class="mono small">${c.next_due_date?esc(fmtDate(c.next_due_date)):"—"}</td>
-      <td colspan="2" class="muted">Mapped through the <b>${esc(parent)}</b> row (shared login) — set its computer there</td></tr>`;
+      <td colspan="3" class="muted">Mapped through the <b>${esc(parent)}</b> row (shared login) — set its computer there</td></tr>`;
     const btns = ms.map(m=>{
       const sel = c.map_machine===m.name, n = holdNote(m, c);
       return `<button class="b sm ${sel?"primary":""}" data-pick="${esc(m.name)}" data-c="${esc(c.id)}" data-p="${esc(c._pilot||"")}" style="display:flex;flex-direction:column;align-items:flex-start;min-width:150px;padding:6px 10px">
@@ -885,7 +887,20 @@ function renderComputers(){
     return `${head}<tr style="cursor:default"><td><b>${esc(c.client_display_name)}</b>${sub}</td>
       <td class="mono small">${c.next_due_date?esc(fmtDate(c.next_due_date)):"—"}</td>
       <td><button class="sw ${c.map_enabled?"on":""}" data-tog="${esc(c.id)}" data-p="${esc(c._pilot||"")}"><i></i>${c.map_enabled?"Robot maps it":"Off"}</button></td>
-      <td><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${btns}${warn}</div></td></tr>`;
+      <td><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${btns}${warn}</div></td>
+      <td>${finishCell(c)}</td></tr>`;
+  };
+  /* Dave 12/16: "a new button ... on the Computers tab. Per client ... complete the reasoning and mapping and import
+     process at the press of that button." It queues the robot's main pass (Claude reasons every line, the robot writes the
+     answered cards and its own decisions into Pilot, then imports) for TODAY's audit only - past days are closed (12/15). */
+  const finishCell = c => {
+    const today = todayISO();
+    const live = (S.jobs||[]).find(j=>j.client_id===c.id && ["queued","running"].includes(j.status));
+    if (live) return `<span class="tag blue">${live.status==="running"?"Running now":"Queued"}</span>`;
+    if (!c.map_enabled) return `<span class="muted small">Robot off</span>`;
+    if (!c.map_machine) return `<span class="muted small">Pick a computer</span>`;
+    if (c.last_pulled_date!==today) return `<span class="muted small">No audit files today</span>`;
+    return `<button class="b sm primary" data-finish="${esc(c.id)}" data-p="${esc(c._pilot||"")}" title="Reason, map and import today's audit now">Reason, map + import</button>`;
   };
   $("#main").innerHTML = `
     <div class="bar" style="align-items:baseline"><h2 style="margin:0;font-size:22px">Computers — who maps what</h2>
@@ -912,6 +927,11 @@ function renderComputers(){
     if (r.error || !r.data?.length){ toast("Not saved: "+(r.error?.message||"no row")); b.disabled=false; return; }
     c.map_machine = m; c.map_machine_picked = true;
     toast(`${c.client_display_name} now maps on ${shortName(m)}.`); renderComputers();
+  });
+  document.querySelectorAll("[data-finish]").forEach(b=>b.onclick=()=>{
+    const c = live.find(x=>x.id===b.dataset.finish && (x._pilot||"")===(b.dataset.p||""));
+    if (!confirm(`Reason, map and import ${c.client_display_name} now?\n\nThe robot on ${shortName(c.map_machine)} reasons every line of today's sales file, writes the answered cards and its own decisions into Pilot, then imports today's sales. Questions it can't answer go on the Mapping tab.\n\nIt opens its own Pilot - close Pilot on ${shortName(c.map_machine)} first.`)) return;
+    mapNow(c, todayISO(), b, "main");
   });
   document.querySelectorAll("[data-tog]").forEach(b=>b.onclick=async()=>{
     const c = live.find(x=>x.id===b.dataset.tog && (x._pilot||"")===(b.dataset.p||"")), on = !c.map_enabled;
