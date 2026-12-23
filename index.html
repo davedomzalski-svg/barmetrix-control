@@ -2565,9 +2565,10 @@ function normalize(d){
   o.status = (o.status||"active").toLowerCase();
   o.source_system = (o.source_system||"").toLowerCase();
   o.notes = o.notes || "";
-  // the database refuses null in these two; a client with no POS saves them as empty text (Dave 12/23)
+  // the database refuses null in these two, AND refuses two clients with the same POS + login + venue name
+  // (unique_client_per_login). A client with no POS pull gets its own name as the venue name, so each is unique (Dave 12/23)
   o.login_reference = o.login_reference || "";
-  o.client_pos_id = o.client_pos_id || "";
+  o.client_pos_id = o.client_pos_id || (AUTOMATED.has(o.source_system) ? "" : o.client_display_name || "");
   if (S.hasMapCols){ o.map_enabled = String(d.map_enabled)==="true"; const ch = d.map_choice||"auto"; if (ch==="auto"){ o.map_machine_picked = false; o.map_machine = S.edit.orig?.map_machine_picked ? null : (S.edit.orig?.map_machine ?? null); } else { o.map_machine_picked = true; o.map_machine = ch; } }
   if (o.audit_cycle!=="custom") o.custom_cycle_days = null;
   return o;
@@ -2643,7 +2644,7 @@ async function doSave(o, ch, andRun){
     }
     if (andRun){ await queue({request_type:"run_now", client_id:id, source_system:o.source_system}, true); }
     closeEditor(); await refresh(); toast(andRun?"Saved, and Run Now queued — starts within a minute.":"Saved.");
-  } catch(e){ S.edit.review=null; S.edit.msg={kind:"err",html:`<b>${andRun?"Not saved — run NOT queued.":"Not saved."}</b> ${esc(e.message||e)}`}; drawEditor(); }
+  } catch(e){ S.edit.review=null; S.edit.msg={kind:"err",html:`<b>${andRun?"Not saved — run NOT queued.":"Not saved."}</b> ${esc(/unique_client_per_login/.test(e.message||"") ? `Another client already uses this POS, POS login and POS venue name ("${o.client_pos_id}"). It may be a deleted client, which no longer shows in the list.` : e.message||e)}`}; drawEditor(); }
 }
 
 /* ---------- client actions ---------- */
