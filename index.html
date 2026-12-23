@@ -1652,8 +1652,33 @@ function dashCard(x, today){
       ${row("Mapped by the robot", t.robot, "green")}
       ${row("Mapped by a person", t.done, "green")}
     </div>
+    ${compsPromos(rows)}
     <div class="act">${waitJob?`<button class="b primary" data-imp="${esc(waitJob.id)}">Import now</button>`:""}${canWrite?`<button class="b primary" data-writenow="${esc(x.cid)}" title="Writes the lines the robot already decided, then imports. Nothing starts on its own after 6 AM - only this button.">${unwritten.decided?`Write now: ${unwritten.decided} decided line${unwritten.decided===1?"":"s"} + import`:"Import now"}</button>`:""}${canMain?`<button class="b primary" data-mainnow="${esc(x.cid)}" title="The 5 AM pass did not run (computer off or busy). Runs it now: map + import.">Run main map + import now</button>`:""}${canAfter?`<button class="b" data-aftercount="${esc(x.cid)}" title="The robot never starts this on its own - only this button does">Count is in: run after-count map</button>`:""}</div>
   </div>`;
+}
+// Dave 12/21: "there needs to be a communication point on Command center" for Comps & Promos the robot could not enter.
+// One line per venue from the newest pass that tried (status detail.comps_promos): what went in, where, or why not.
+function compsPromos(rows){
+  // 12/22: no filter on r.pass - the invoice step relabels the same row "invoices", which hid The Bend's reason
+  const tries = rows.filter(r=>(r.detail||{}).comps_promos)
+    .sort((a,b)=>String(b.finished_at||b.started_at).localeCompare(String(a.finished_at||a.started_at)));
+  const seen = new Set(), lines = [];
+  for (const r of tries){
+    if (seen.has(r.venue)) continue; seen.add(r.venue);
+    const cp = r.detail.comps_promos, who = tries.length>1 || rows.length>1 ? `${r.venue}: ` : "";
+    const money = (cp.values||[]).map(v=>"$"+Number(v).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})).join(" / ");
+    const day = cp.day ? new Date(cp.day+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"numeric",day:"numeric"}) : "";
+    const sorted = cp.robot_sorted ? ` · new menu group${Object.keys(cp.robot_sorted).length===1?"":"s"} sorted by the robot: ${Object.entries(cp.robot_sorted).map(([g,b])=>`${g} → ${b}`).join(", ")}` : "";
+    const [cls, txt] = cp.state==="written" ? ["green", `✓ Entered on ${cp.bar}, ${day}: ${money}${sorted}`]
+      : cp.state==="held" ? ["red", `Not entered - needs you: ${cp.why||""}`]
+      : ["refused","failed"].includes(cp.state) ? ["red", `Not entered: ${cp.why||cp.state}`]
+      : cp.state==="planned" ? ["grey", `Worked out but not switched on for this client: ${money}`]
+      : cp.state==="no box sorting yet" ? ["grey", "Not set up for this client yet"]
+      : cp.state==="no file" ? ["grey", `Not entered: ${cp.why||"no sales file"}`]
+      : ["grey", cp.state];
+    lines.push(`<div class="pass ${cls}" style="white-space:normal">${esc(who+txt)}</div>`);
+  }
+  return lines.length ? `<div class="sec">Comps &amp; Promos</div>${lines.join("")}` : "";
 }
 function renderMapping(){
   if (!M.ready){ $("#main").innerHTML = `<div class="msg info"><b>The day-by-day Mapping board isn't switched on in the database yet.</b> Run "STEP 5 - SUPABASE - mapping by audit day" (Google Drive → My Drive → Barmetrix Automation) in the Supabase SQL Editor, then reload this page.</div>`; return; }
@@ -2540,6 +2565,9 @@ function normalize(d){
   o.status = (o.status||"active").toLowerCase();
   o.source_system = (o.source_system||"").toLowerCase();
   o.notes = o.notes || "";
+  // the database refuses null in these two; a client with no POS saves them as empty text (Dave 12/23)
+  o.login_reference = o.login_reference || "";
+  o.client_pos_id = o.client_pos_id || "";
   if (S.hasMapCols){ o.map_enabled = String(d.map_enabled)==="true"; const ch = d.map_choice||"auto"; if (ch==="auto"){ o.map_machine_picked = false; o.map_machine = S.edit.orig?.map_machine_picked ? null : (S.edit.orig?.map_machine ?? null); } else { o.map_machine_picked = true; o.map_machine = ch; } }
   if (o.audit_cycle!=="custom") o.custom_cycle_days = null;
   return o;
