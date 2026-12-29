@@ -255,6 +255,9 @@ async function loadClients(){
   const lk = await sb.from("robot_settings").select("value").eq("key","client_links").maybeSingle();
   S.links = (lk.error || !lk.data) ? null : ((lk.data.value||{}).links || {});
   applyLinks();
+  // Media Accounts (Dave 12/29): {client id: "reason" | "category"}; the server reads it to know who needs a discount report
+  const mm = await sb.from("robot_settings").select("value").eq("key","media_method").maybeSingle();
+  S.media = (mm.error || !mm.data) ? null : ((mm.data.value||{}).method || {});
   if (S.hasMapCols){
     const m = await sb.from("machines").select("*").order("name");
     S.machines = m.error ? [] : m.data;
@@ -699,6 +702,21 @@ async function saveLink(id, ownerId){
   if (ownerId) links[id] = ownerId; else delete links[id];
   const r = await sb.from("robot_settings").update({value:{links}, updated_by:S.user.email, updated_at:new Date().toISOString()}).eq("key","client_links").select("key");
   if (r.error || !r.data?.length) throw new Error(r.error?.message || "the link was not saved");
+}
+/* Dave 12/29: "I will need a way to differentiate this on the Command center". How a client's four Media Accounts boxes are
+   filled: by REASON (needs the POS's discount report, pulled with the sales) or by TYPE OF DRINK (the sales file is enough).
+   A field on the client's page (POS tab) + a column on the Clients tab; kept in robot_settings 'media_method'. */
+LABEL.media_method = "Media Accounts boxes go by";
+const MEDIA_KINDS = [["","Not set"],["reason","Reason (needs the discount report)"],["category","Type of drink (sales file only)"]];
+const mediaOf = c => (c && S.media && S.media[c.id]) || "";
+const mediaCell = c => mediaOf(c)==="reason" ? '<span class="tag blue">Reason</span>' : mediaOf(c)==="category" ? '<span class="tag">Type of drink</span>' : '<span class="muted">Not set</span>';
+async function saveMedia(id, kind){
+  const fresh = await sb.from("robot_settings").select("value").eq("key","media_method").maybeSingle();
+  if (fresh.error || !fresh.data) throw new Error(fresh.error?.message || "the setting could not be read");
+  const method = Object.assign({}, (fresh.data.value||{}).method||{});
+  if (kind) method[id] = kind; else delete method[id];
+  const r = await sb.from("robot_settings").update({value:{method}, updated_by:S.user.email, updated_at:new Date().toISOString()}).eq("key","media_method").select("key");
+  if (r.error || !r.data?.length) throw new Error(r.error?.message || "the setting was not saved");
 }
 const FOLLOW_KEYS = ["audit_cycle","audit_day_of_week","custom_cycle_days","last_pulled_date","next_due_date"];
 /* what a date change on the owner also changes: linked logins whose last audit is the same day as the owner's */
@@ -2424,6 +2442,7 @@ const CL_COLS = [
   ["sales","Sales", c=>AUTOMATED.has(c.source_system)?(c.last_pull_status||""):""],
   ["fintech","Fintech", c=>hasFintech(c)?(c.fintech_last_pull_status||""):""],
   ["toast","Toast data", c=>c.source_system==="toast"?(c.toast_data_delay||""):""],
+  ["media","Media Accounts", c=>({reason:"Reason",category:"Type of drink"}[mediaOf(c)]||"")],
   ["status","Status", c=>(STATUSES.find(s=>s[0]===(c.status||"").toLowerCase())||[0,c.status||""])[1]],
   ["map","Mapping", c=>(c.map_enabled?"a ":"b ")+(c.map_machine||"")],
 ];
@@ -2498,6 +2517,7 @@ function renderClients(){
         <td>${AUTOMATED.has(c.source_system)?statusTag(c.last_pull_status):'<span class="tag">—</span>'}</td>
         <td>${hasFintech(c)?statusTag(c.fintech_last_pull_status):'<span class="tag">—</span>'}</td>
         <td>${c.source_system!=="toast"||!c.toast_data_delay?'<span class="muted">—</span>':c.toast_data_delay==="delayed"?`<span class="tag blue">Delay · ${esc(c.toast_data_delay_last_update||"?")}</span>`:c.toast_data_delay==="realtime"?'<span class="tag green">Current</span>':'<span class="tag">Unknown</span>'}</td>
+        <td>${mediaCell(c)}</td>
         <td>${esc((STATUSES.find(s=>s[0]===(c.status||"").toLowerCase())||[0,c.status])[1])}</td>
         <td>${mapCell(c)}</td></tr>`).join("");
     document.querySelectorAll("#rows tr").forEach(tr=>tr.onclick=()=>openEditor(S.clients.find(c=>c.id===tr.dataset.id)));
@@ -2576,6 +2596,7 @@ function blankClient(){ return {client_display_name:"",source_system:"toast",log
 function openEditor(c){
   S.edit = {orig:c, draft:Object.assign(blankClient(), c ? JSON.parse(JSON.stringify(c)) : {}), tab:"schedule", msg:null, review:null};
   S.edit.draft.link_to = linkOwner(c)?.id || "";
+  S.edit.draft.media_method = mediaOf(c);
   S.edit.draft.map_choice = S.edit.draft.map_machine_picked && S.edit.draft.map_machine ? S.edit.draft.map_machine : "auto";
   if (S.edit.draft.fintech_login_reference && FINTECH_NONE.has(String(S.edit.draft.fintech_login_reference).toLowerCase())) S.edit.draft.fintech_login_reference = "";
   drawEditor();
@@ -2647,6 +2668,8 @@ function drawEditor(){
       <div class="full"><label>${LABEL.source_system}</label>${field("source_system","select",SOURCES)}${!AUTOMATED.has(d.source_system)?`<div class="hint">No sales pull for this POS. ${hasFintech(d)?"Fintech runs on the audit date and advances the dates.":"Add a Fintech login, or nothing runs for this client."}</div>`:""}</div>
       ${AUTOMATED.has(d.source_system)||d.source_system==="silverware"?`<div class="full"><label>${LABEL.login_reference}</label>${field("login_reference")}<div class="hint">The 1Password item name, e.g. "Toast - Miami@ Login (17 clients)".</div></div>
       <div class="full"><label>${LABEL.client_pos_id}</label>${field("client_pos_id")}<div class="hint">The venue exactly as the POS names it (Toast restaurant name), or "single client login".</div></div>`:""}
+      ${S.media?`<div class="full"><label>${LABEL.media_method}</label>${field("media_method","select",MEDIA_KINDS)}
+      <div class="hint">Look at this client's four box names in Pilot. Reasons (Manager, Employee, Spills) = Reason. Kinds of drink (Spirits, Beer, Wine) = Type of drink. Reason marks this client as needing the POS's discount report.</div></div>`:""}
     </div>`;
   else if (E.tab==="fintech") body = `<div class="grid">
       <div class="full"><label>${LABEL.fintech_login_reference}</label>${field("fintech_login_reference")}<div class="hint">The 1Password item, e.g. "Fintech - Miami@Barmetrix.com". Leave blank (or type None) when the client has no Fintech.</div></div>
@@ -2743,10 +2766,12 @@ function changes(o){
   }
   const was = linkOwner(orig)?.id || null, now = (S.links && S.edit.draft.link_to) || null;
   if (was!==now) out.push(["link_to", was, now]);
+  const mWas = mediaOf(orig), mNow = (S.media && S.edit.draft.media_method) || "";
+  if (S.media && mWas!==mNow) out.push(["media_method", mWas, mNow]);
   return out;
 }
 const pick = (list,v) => (list.find(x=>x[0]===v)||[0,v])[1];
-const showVal = (k,v) => k==="link_to" ? (S.clients.find(x=>x.id===v)?.client_display_name || "Its own client in Pilot") : v===null||v===undefined||v==="" ? "(empty)" : /date/.test(k)?fmtLong(v):k==="audit_day_of_week"?DAYS[v]||v
+const showVal = (k,v) => k==="link_to" ? (S.clients.find(x=>x.id===v)?.client_display_name || "Its own client in Pilot") : k==="media_method" ? pick(MEDIA_KINDS, v||"") : v===null||v===undefined||v==="" ? "(empty)" : /date/.test(k)?fmtLong(v):k==="audit_day_of_week"?DAYS[v]||v
   : k==="map_enabled"||k==="map_machine_picked"?(v===true||v==="true"?"Yes":"No") : k==="source_system"?pick(SOURCES,v):k==="audit_cycle"?pick(CYCLES,v):k==="status"?pick(STATUSES,v):String(v);
 
 function startSave(andRun){
@@ -2776,13 +2801,15 @@ async function doSave(o, ch, andRun, fol){
     let id = S.edit.orig?.id;
     const link = ch.find(([k])=>k==="link_to");
     if (id){
-      const patch = Object.fromEntries(ch.filter(([k])=>k!=="link_to").map(([k,,b])=>[k,b]));
+      const patch = Object.fromEntries(ch.filter(([k])=>k!=="link_to" && k!=="media_method").map(([k,,b])=>[k,b]));
       if (Object.keys(patch).length){ const r = await sb.from("clients").update(patch).eq("id",id).select("id"); if (r.error) throw r.error; if (!r.data?.length) throw new Error("The save did not reach the database (no row updated)."); }
     } else {
       const r = await sb.from("clients").insert(Object.assign(o,{last_pull_status:"never_attempted"})).select("id"); if (r.error) throw r.error; id = r.data[0].id;
     }
     // the client itself is saved: from here a failure is reported, never shown as "Not saved"
     if (link){ try { await saveLink(id, link[2]); } catch(e){ linkNote += ` The link was NOT saved (${e.message||e}).`; } }
+    const media = ch.find(([k])=>k==="media_method");
+    if (media){ try { await saveMedia(id, media[2]); } catch(e){ linkNote += ` The Media Accounts choice was NOT saved (${e.message||e}).`; } }
     for (const f of (fol?.go||[])){
       const r = await sb.from("clients").update(fol.patch).eq("id",f.id).eq("last_pulled_date",f.last_pulled_date).select("id");
       linkNote += r.error || !r.data?.length ? ` ${f.client_display_name}'s dates did NOT change - open it and check them.` : ` ${f.client_display_name}'s dates changed too.`;
