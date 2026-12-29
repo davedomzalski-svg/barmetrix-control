@@ -768,6 +768,26 @@ const partOf = c => POS_LOGIN_OF[c.client_display_name]
   || null;
 const syncOf = (m, name) => (m.clients_held||[]).find(h=>normName(h.name)===normName(name));
 const daysAgo = ts => ts ? Math.floor((Date.now()-new Date(ts))/864e5) : null;
+/* Dave 12/29 (1-800-LUCKY): the robot mapped, trashed and booked everything in BMX20's Pilot, but the audit was done on
+   BMX14, whose copy was synced 34 minutes before. "Mapped by the robot" was true on one computer only and nothing said so.
+   Returns the computer(s) holding a NEWER copy of this client than the one the robot wrote on (last 14 days only). */
+function newerCopy(c, writer){
+  const mine = writer || (c && c.map_machine);
+  if (!c || !c.pilot_name || !mine) return null;
+  const names = pilotsOf(c).length ? pilotsOf(c) : [c.pilot_name];
+  let best = null;
+  for (const p of names){
+    const own = (syncOf(S.machines.find(m=>m.name===mine)||{}, p)||{}).last_sync || "";
+    for (const m of S.machines){
+      const s = m.name!==mine && (syncOf(m, p)||{}).last_sync;
+      if (s && s>own && daysAgo(s)<=14 && (!best || s>best.at)) best = {name:m.name, at:s};
+    }
+  }
+  return best && {writer:mine, ...best};
+}
+const syncWhen = ts => new Date(ts).toLocaleString("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+const writerOf = rows => (rows.filter(r=>r.machine).sort((a,b)=>String(b.finished_at||b.started_at).localeCompare(String(a.finished_at||a.started_at)))[0]||{}).machine;
+const newerCopyText = n => `<b>Wrong computer?</b> The robot works on <b>${esc(shortName(n.writer))}</b>, but <b>${esc(shortName(n.name))}</b> has a newer copy of this client (synced ${esc(syncWhen(n.at))}). The robot's mappings, invoices and sales are NOT in Pilot on ${esc(shortName(n.name))}.`;
 function holdNote(m, c){
   // every Pilot client behind this row must be in that computer's Pilot; show the worst one
   const notes = pilotsOf(c).map(p=>{
@@ -1711,6 +1731,7 @@ function dashCard(x, today){
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
     <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):'<span class="tag red">Not linked to a client</span>'}${ms && ms.cls!=="green"?` · <span class="tag ${ms.cls}">${esc(ms.txt)}</span>`:""}</span>
     ${c && Object.keys(POS_LOGIN_OF).some(n=>POS_LOGIN_OF[n]===c.client_display_name)?`<span class="small muted">Includes the lines of ${Object.keys(POS_LOGIN_OF).filter(n=>POS_LOGIN_OF[n]===c.client_display_name).map(n=>`<span class="tag leg">${esc(n)}</span>`).join(" ")} (its own card shows them)</span>`:""}
+    ${(n=>n?`<div class="msg err" style="margin:6px 0;font-size:13px">${newerCopyText(n)}</div>`:"")(newerCopy(c, writerOf(rows)))}
     ${ran||t.open?`<div class="big ${t.open?"red":"green"}">${t.open?"":"✓ "}${t.open} question${t.open===1?"":"s"} to answer</div>
     <div class="big ${head[0]}" style="font-size:15px;font-weight:400;margin-top:2px">${esc(head[1])}</div>`:`<div class="big ${head[0]}">${esc(head[1])}</div>`}
     ${t.remap?`<div style="margin-top:4px">${REMAP_TAG}<span class="small">${t.remap} already mapped, the robot wants to change ${t.remap===1?"it":"them"}</span></div>`:""}
@@ -1902,6 +1923,10 @@ function renderClientAudit(){
       <div class="tabs">${tabs.map(([k,l,n])=>`<button data-mt="${k}" class="${M.tab===k?"on":""}">${l} (${n})${k==="open"&&n?' <span class="tag red">'+n+'</span>':""}</button>`).join("")}</div>
     </div>
     ${cl?"":`<div class="msg info">These items came from a Pilot venue name that doesn't match a client in the Clients tab. They still work; Claude links them on the next run.</div>`}
+    ${(()=>{ if (!cl || !c.audit || c.audit==="all" || c.audit<todayISO()) return "";
+      const w = writerOf((M.status||[]).filter(r=>r.client_id===c.cid && r.audit_date===c.audit)), n = newerCopy(cl, w), on = w || cl.map_machine;
+      return (n ? `<div class="msg err">${newerCopyText(n)}</div>` : "")
+        + (M.tab==="robot" && on ? `<div class="msg info">These lines were written in Pilot on <b>${esc(shortName(on))}</b>. Another computer shows them only after ${esc(shortName(on))} syncs and that computer syncs after it.</div>` : ""); })()}
     ${lastWriteLine(cl, c)}
     <div id="mbody"></div>
     ${c.cid && c.audit && c.audit!=="all" && statusLine(c.cid, c.audit, true) ? `<div class="card" style="margin:14px 0">${statusLine(c.cid, c.audit, true)}</div>` : ""}`;
