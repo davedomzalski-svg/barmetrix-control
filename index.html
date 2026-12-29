@@ -115,6 +115,10 @@ label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-wei
   padding:14px 16px 16px;box-shadow:0 1px 3px rgba(0,0,0,.10);counter-increment:q}
 .actions.qlist .row.mod{border-left-color:var(--amber)}
 .actions.qlist .row.menu{border-left-color:var(--blue)}
+.actions.qlist .row.remap{border-left-color:var(--red)}
+.tag.remap{background:var(--red);color:#fff;font-weight:700;letter-spacing:.04em}
+.mach-head{display:flex;align-items:baseline;gap:10px;margin:22px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+.mach-head h3{margin:0;font-size:17px}
 .actions.qlist .row > p:first-child{padding-bottom:10px;border-bottom:1px solid var(--line);width:100%}
 .actions.qlist .row > p:first-child > b{font-size:16px}
 .actions.qlist .row > p:first-child::before{content:counter(q);display:inline-flex;align-items:center;justify-content:center;
@@ -1256,11 +1260,11 @@ const daysBetween = (a,b) => Math.round((new Date(a+"T12:00:00")-new Date(b+"T12
 const fmtDay = iso => new Date(iso+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"numeric",day:"numeric"});
 const M = {ready:true, hasOpts:true, sum:[], weekStart:mondayOf(todayISO()), day:todayISO(), client:null, items:[], audits:[], tab:"open", q:"", search:"", other:null, flag:null};
 const KIND = {mapped:"Mapped", trashed:"Trashed", decide:"Mapping to check", stuck:"No suggestion yet", trash:"Trash suggestion",
-  fix:"Recipe / size fix", invoice:"Invoice line", unmapped:"Waiting for the count"};
+  fix:"REMAP", invoice:"Invoice line", unmapped:"Waiting for the count"};
 const KIND_ORDER = ["stuck","decide","trash","fix","invoice","unmapped"];
 const KIND_HEAD = {stuck:"The robot couldn't settle these", decide:"Suggestions to approve", trash:"Trash suggestions",
   fix:"Recipe and size fixes", invoice:"Invoice lines", unmapped:"Not rung in yet — waiting for the count"};
-const kindTag = k => `<span class="tag ${k==="trash"||k==="trashed"?"":k==="fix"?"blue":k==="stuck"?"red":"amber"}">${esc(KIND[k]||k)}</span>`;
+const kindTag = k => `<span class="tag ${k==="trash"||k==="trashed"?"":k==="fix"?"remap":k==="stuck"?"red":"amber"}">${esc(KIND[k]||k)}</span>`;
 const pct = c => c==null||c==="" ? "—" : Math.round(Number(c)*100)+"%";
 const ITEM_COLS = "id,venue,client_id,audit_date,kind,title,suggestion,reason,target,size_type,delta_oz,bottle_ml,confidence,status,choice,other_text,decided_by,decided_at,decided_note,applied_at,applied_detail,created_at";
 const ckey = (cid,venue) => cid ? "c:"+cid : "v:"+venue;
@@ -1284,6 +1288,10 @@ async function loadMapping(){
   // where each client's mapping stands (table map_status, STEP 12; written by the robot as it works)
   const ms = await sb.from("map_status").select("*").gte("audit_date",M.weekStart).lte("audit_date",end);
   M.status = ms.error ? null : ms.data;
+  // Dave 12/29: a REMAP question is about a line that IS mapped - it never counts as "not mapped yet"
+  const fx = await sb.from("mapping_items").select("client_id,venue,audit_date").eq("kind","fix").in("status",["open","decided","failed"])
+    .gte("audit_date",M.weekStart).lte("audit_date",end).limit(5000);
+  M.fixes = fx.error ? [] : fx.data;
   // a second Toast login's card (The Naked Tomato) is tallied from its owner's cards for that audit (Dave 12/13)
   const owners = [...new Set((M.status||[]).filter(r=>isLegName(r.venue)).map(r=>r.client_id))];
   M.legItems = [];
@@ -1351,7 +1359,7 @@ async function loadClientItems(){
 async function loadNotes(){
   const c = M.client; M.notes = [];
   if (!c || !c.cid){ M.hasNotes = false; return; }
-  let q = sb.from("client_notes").select("*").eq("client_id", c.cid);
+  let q = sb.from("client_notes").select("*").eq("client_id", c.cid).neq("status","dropped");
   if (c.audit && c.audit!=="all") q = q.or(`audit_date.eq.${c.audit},status.eq.open`);
   const r = await q.order("kind").order("created_at");
   if (r.error){ M.hasNotes = !/relation|does not exist|schema cache/i.test(r.error.message); return; }
@@ -1359,10 +1367,24 @@ async function loadNotes(){
 }
 const noteId = (c, kind, key) => `${c.cid}--${c.audit||"none"}--${kind}--${String(key).toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,80)}`;
 function draftQuestion(i){
-  /* Dave 11/20: this text goes to the CLIENT - the button and its price only, never the robot's reasoning */
+  /* Dave 11/20: this text goes to the CLIENT - the button and its price only, never the robot's reasoning.
+     Dave 12/29: "The 'Ask the client' question is too specific" - the robot now writes the question that fits the line
+     (options[].question); cards made before that ask by their problem: a recipe only for a cocktail without one */
+  const own = ((Array.isArray(i.options) ? i.options : []).find(o=>o.action==="ASK_CLIENT" && o.question)||{}).question;
+  if (own) return own;
   const pm = (i.reason||"").match(/\$([\d,.]+) a sale/);
-  return `We saw "${i.title}" on the sales report${pm?` ($${pm[1]} each)`:""}. Can you tell us what goes in it: each spirit and how many ounces?`;
+  const prob = (/(^|\n)(?:Problem|Issue): (.*)/.exec(i.reason||"")||[])[2] || "";
+  const house = /^House (.+) not known/.exec(prob);
+  return `We saw "${i.title}" on the sales report${pm?` ($${pm[1]} each)`:""}. ` + (/cocktail with no recipe/i.test(prob)
+    ? "Could you share the recipe: what alcohol goes in it, and how many ounces of each?"
+    : house ? `Which ${house[1]} does your team use for it, and how many ounces?`
+    : /pour not clear/i.test(prob) ? "How many ounces does your team pour for it?"
+    : "Could you tell us what the guest receives when this is rung in?");
 }
+/* Dave 12/29: "it turns out that it wants to unmap and remap it ... putting it in as 'Menu
+   Item' is impossibly misleading ... I want this kind of thing to be called 'REMAP' and be colored red." */
+const isRemap = i => i.kind==="fix" || (i.kind==="invoice" && /(^|\n)Mapped to: /.test(i.reason||""));
+const REMAP_TAG = `<span class="tag remap" title="Already mapped in Pilot. The robot asks whether to unmap it and map it differently.">REMAP</span> `;
 /* Dave 11/20: cards from the question library (tools/question_library.py) are "Label: text" lines - drawn as bullets
    with the label in bold, so the same issue always reads the same */
 /* Dave 11/23: "This needs to be understandable at a glance" - the Problem line leads (bold, larger), the price moves
@@ -1377,7 +1399,8 @@ function libCard(i){
   const line = (all.find(x=>LINE_LABELS.includes(x[0]))||[,""])[1];
   const openMod = /^Open modifier/.test(line), mod = /^Modifier/.test(line), menu = /^Menu item/.test(line);
   const price = (line.match(/\$[\d,.]+ a sale/)||[""])[0];
-  const tag = i.kind==="invoice" ? `<span class="tag">INVOICE</span> ` : openMod ? `<span class="tag red" title="Typed in by staff on a drink or a dish - it is not in the sales import">OPEN MODIFIER</span> ` : mod ? `<span class="tag amber">MODIFIER</span> ` : menu ? `<span class="tag blue">MENU ITEM</span> ` : "";
+  const remap = isRemap(i);
+  const tag = remap ? REMAP_TAG + (i.kind==="invoice" ? `<span class="tag">INVOICE</span> ` : "") : i.kind==="invoice" ? `<span class="tag">INVOICE</span> ` : openMod ? `<span class="tag red" title="Typed in by staff on a drink or a dish - it is not in the sales import">OPEN MODIFIER</span> ` : mod ? `<span class="tag amber">MODIFIER</span> ` : menu ? `<span class="tag blue">MENU ITEM</span> ` : "";
   const prob = all.find(x=>x[0]==="Problem"||x[0]==="Issue");
   /* Dave 11/27: "The POS line just says how many were rung in and that's pointless ... what you had there before was
      better." Before 11/23 the line read "Menu item, $15.00 a sale": what the button is and what it sells for. That is
@@ -1386,7 +1409,7 @@ function libCard(i){
                .filter(([k,v])=>!(LINE_LABELS.includes(k) && !v.trim()));
   const opts = Array.isArray(i.options) ? i.options : [];
   const other = M.other===i.id;
-  return `<div class="row ${mod?"mod":menu?"menu":""}" data-id="${esc(i.id)}" style="flex-direction:column;gap:10px">
+  return `<div class="row ${remap?"remap":mod?"mod":menu?"menu":""}" data-id="${esc(i.id)}" style="flex-direction:column;gap:10px">
     <p style="margin:0">${tag}${loginTag(i)}<b>${esc(i.title)}</b></p>
     ${prob?`<p style="margin:0;font-weight:700;color:#9b1c1c">${esc(prob[1])}</p>`:""}
     <ul class="small" style="margin:0;padding-left:18px;white-space:normal">${b.map(([k,v])=>`<li>${k?`<b>${esc(k)}:</b> `:""}${libMark(v)}</li>`).join("")}</ul>
@@ -1401,6 +1424,8 @@ function libCard(i){
 /* Dave 12/6: typed-in alcohol (open modifiers) - "keep this section separate and easy to delete. I need to work on exactly
    how this will work ... if too much is sent, it will confuse the client." Never in Copy all; its own section + Delete all. */
 const isOpenMod = n => n.created_by==="robot:open-modifier";
+/* the question card a client question came from, while it is still parked as "Asked the client" */
+const cardOf = n => n.kind==="question" && n.item_id ? (M.items||[]).find(i=>i.id===n.item_id && i.status==="applied" && i.choice==="ask_client") : null;
 function notesText(){
   // Dave 12/6: copy only what hasn't gone to the client yet; "We sent these" then clears the list
   const live = (M.notes||[]).filter(n=>n.status==="open" && !isOpenMod(n));
@@ -1422,7 +1447,7 @@ function notesPanel(asTab){
       <span class="tag ${n.kind==="question"?"amber":"blue"}">${n.kind==="question"?"QUESTION":"NOTE"}</span>
       <p style="flex:1;margin:0;white-space:normal">${esc(n.text)}${n.answer?`<br><span class="small"><b>Answer:</b> ${esc(n.answer)}</span>`:""}
         <br><span class="muted small">${esc(n.created_by==="robot"?"robot":(n.created_by||"").split("@")[0])} · ${n.status==="sent"?"sent "+esc(fmtTime(n.sent_at)):n.status}</span></p>
-      <span style="display:flex;gap:6px">${n.status==="open"?`<button class="b" data-ns="sent">Mark sent</button>`:""}<button class="b" data-ns="dropped" title="Leave it out of the email">Remove</button></span></div>`;
+      <span style="display:flex;gap:6px">${n.status==="open"?`<button class="b" data-ns="sent">Mark sent</button>`:""}<button class="b" data-ns="dropped" title="${cardOf(n)?"Takes it off this list and puts the card back on Needs a person":"Leave it out of the email"}">${cardOf(n)?"Remove - back to Needs a person":"Remove"}</button></span></div>`;
   // one list, questions first, ONE copy button for all of them (Dave 11/18: "These need to be stored all together")
   live.sort((a,b)=>(a.kind==="question"?0:1)-(b.kind==="question"?0:1) || String(a.created_at).localeCompare(String(b.created_at)));
   return `<details class="card" id="notes" ${asTab||M.notesOpen?"open":""} style="margin:0 0 14px">
@@ -1492,8 +1517,18 @@ function wireNotes(){
   d.querySelectorAll("[data-note] [data-ns]").forEach(b=>b.onclick=async()=>{
     const id = b.closest("[data-note]").dataset.note, now = new Date().toISOString();
     const patch = {status:b.dataset.ns, updated_at:now, ...(b.dataset.ns==="sent"?{sent_at:now}:{})};
+    /* Dave 12/29: "when I clicked 'remove' ... it just disappeared. It should have gone back to the needs a person
+       section." The card goes back FIRST: if that fails, the question stays on this list - it is never in neither place */
+    const card = b.dataset.ns==="dropped" ? cardOf((M.notes||[]).find(n=>n.id===id)||{}) : null;
+    if (card){
+      const back = {status:"open", choice:null, decided_by:null, decided_at:null, applied_at:null, applied_detail:null, updated_at:now};
+      const u = await sb.from("mapping_items").update(back).eq("id",card.id).eq("status","applied").eq("choice","ask_client").select("id");
+      if (u.error || !u.data?.length){ toast("Not removed: the card could not be put back"+(u.error?" - "+u.error.message:". Reload the page and try again.")); return; }
+      Object.assign(card, back);
+    }
     const r = await sb.from("client_notes").update(patch).eq("id",id);
     if (r.error){ toast("Not saved: "+r.error.message); return; }
+    if (card){ toast(`"${card.title}" is back on Needs a person.`); await loadMapping().catch(()=>{}); }
     await loadNotes(); renderClientAudit();
   });
 }
@@ -1547,15 +1582,27 @@ function dayCards(day){
       }
       // a shared-login row shows each Pilot client under its own name, with its own computer and switch (11/24)
       return Object.assign(x, {name: c ? (PILOT_CLIENTS_OF[c.client_display_name] ? x.venue : c.client_display_name) : x.venue,
-                               client: c && viewOf(c, x.venue), t:tally(x.rows)}); })
-    .sort((a,b)=> (b.t.open+b.t.failed)-(a.t.open+a.t.failed) || a.name.localeCompare(b.name))
+                               client: c && viewOf(c, x.venue),
+        t:Object.assign(tally(x.rows), {remap:(M.fixes||[]).filter(f=>f.audit_date===day && ckey(f.client_id, f.venue)===ckey(x.cid, x.venue)).length})}); })
+    // Dave 12/29: "organized by computer they are on and in the order of the audits as set per computer" (Computers tab)
+    .sort((a,b)=> machOf(a).localeCompare(machOf(b), "en", {numeric:true})
+      || ((a.client||{}).map_order??999)-((b.client||{}).map_order??999) || a.name.localeCompare(b.name))
     // a second login's card sits right after the client it is mapped into
     .reduce((out, x, _i, all)=>{ if (x.leg && all.some(y=>!y.leg && y.cid===x.cid)) return out;
       out.push(x); if (!x.leg) out.push(...all.filter(y=>y.leg && y.cid===x.cid)); return out; }, []);
 }
 
 /* everything not in Pilot yet: open questions, answers not written yet, answers Pilot didn't take */
-const unmappedOf = t => t.open + t.failed + t.waiting;
+const unmappedOf = t => Math.max(0, t.open + t.failed + t.waiting - (t.remap||0));
+/* the computer a day card belongs to; clients without one come last */
+const machOf = x => (x.client||{}).map_machine || "~";
+function machineGroups(cards, today){
+  const by = new Map();
+  cards.forEach(x=>{ const m = machOf(x); if (!by.has(m)) by.set(m, []); by.get(m).push(x); });
+  return [...by].map(([m, list])=>{ const n = list.filter(x=>!x.leg).length;
+    return `<div class="mach-head"><h3>${m==="~" ? "No computer chosen" : esc(shortName(m))}</h3><span class="muted small">${n} audit${n===1?"":"s"}, in run order</span></div>
+      <div class="ccards">${list.map(x=>dashCard(x, today)).join("")}</div>`; }).join("");
+}
 /* a pass that decided lines but hasn't written them (waiting for Pilot, still running, or failed) - Dave 11/27 */
 const unwrittenOn = day => (M.status||[]).some(r=>r.audit_date===day && ["waiting_pilot","running","failed"].includes(r.state));
 /* Dave 11/24 ("word salad"): one card per audit, the same rows in the same places on every card.
@@ -1664,8 +1711,9 @@ function dashCard(x, today){
     <div class="ch"><b>${esc(x.name)}</b>${machine}</div>
     <span class="small muted pos">${c?esc([POS_PREFIX[c.source_system]||"", cyc].filter(Boolean).join(" · ")):'<span class="tag red">Not linked to a client</span>'}${ms && ms.cls!=="green"?` · <span class="tag ${ms.cls}">${esc(ms.txt)}</span>`:""}</span>
     ${c && Object.keys(POS_LOGIN_OF).some(n=>POS_LOGIN_OF[n]===c.client_display_name)?`<span class="small muted">Includes the lines of ${Object.keys(POS_LOGIN_OF).filter(n=>POS_LOGIN_OF[n]===c.client_display_name).map(n=>`<span class="tag leg">${esc(n)}</span>`).join(" ")} (its own card shows them)</span>`:""}
-    <div class="big ${head[0]}">${esc(head[1])}</div>
-    ${ran||t.open?`<div class="big ${t.open?"red":"green"}" style="font-size:15px;margin-top:2px">${t.open?"":"✓ "}${t.open} question${t.open===1?"":"s"} to answer</div>`:""}
+    ${ran||t.open?`<div class="big ${t.open?"red":"green"}">${t.open?"":"✓ "}${t.open} question${t.open===1?"":"s"} to answer</div>
+    <div class="big ${head[0]}" style="font-size:15px;font-weight:400;margin-top:2px">${esc(head[1])}</div>`:`<div class="big ${head[0]}">${esc(head[1])}</div>`}
+    ${t.remap?`<div style="margin-top:4px">${REMAP_TAG}<span class="small">${t.remap} already mapped, the robot wants to change ${t.remap===1?"it":"them"}</span></div>`:""}
     <div class="sec">Progress</div>
     <div class="steps">${step(P("premap"),"Pre-map")}${step(P("main"),"Main map")}${step(imported,"Imported")}${step(P("after_count"),"After-count")}</div>
     <div class="sec">Last pass</div>
@@ -1700,7 +1748,7 @@ function compsPromos(rows){
     const money = (cp.values||[]).map(v=>"$"+Number(v).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})).join(" / ");
     const day = cp.day ? new Date(cp.day+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"numeric",day:"numeric"}) : "";
     const sorted = cp.robot_sorted ? ` · new menu group${Object.keys(cp.robot_sorted).length===1?"":"s"} sorted by the robot: ${Object.entries(cp.robot_sorted).map(([g,b])=>`${g} → ${b}`).join(", ")}` : "";
-    const [cls, txt] = cp.state==="written" ? ["green", `✓ Entered on ${cp.bar}, ${day}: ${money}${sorted}`]
+    const [cls, txt] = cp.state==="written" ? ["green", `✓ Entered on ${cp.bar}, ${day}: ${money}${sorted}${cp.note?` · ${cp.note}`:""}`]
       : cp.state==="held" ? ["red", `Not entered - needs you: ${cp.why||""}`]
       : ["refused","failed"].includes(cp.state) ? ["red", `Not entered: ${cp.why||cp.state}`]
       : cp.state==="planned" ? ["grey", `Worked out but not switched on for this client: ${money}`]
@@ -1735,12 +1783,11 @@ function renderMapping(){
       return `<button class="day ${d===M.day?"on":""} ${d===today?"today":""}" data-day="${d}">
         <span class="dn">${esc(fmtDay(d))}${d===today?" · today":""}</span>
         <span class="small muted">${cs.filter(x=>!x.leg).length} audit${cs.filter(x=>!x.leg).length===1?"":"s"}</span>
-        ${closed(d) ? (cs.filter(x=>!x.leg).length ? `<span class="tag">Day closed</span>` : "") : `${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}
-        ${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}`}</button>`; }).join("")}</div>
+        ${closed(d) ? (cs.filter(x=>!x.leg).length ? `<span class="tag">Day closed</span>` : "") : `${(()=>{ const q = cs.reduce((a,x)=>a+x.t.open, 0); return ran||q ? `<span class="tag ${q?"red":"green"}">${q} question${q===1?"":"s"} to answer</span>` : ""; })()}${un?`<span class="tag amber">${un} not mapped yet</span>`:uw?`<span class="tag amber">Not written to Pilot yet</span>`:ran?`<span class="tag green">All mapped</span>`:""}`}</button>`; }).join("")}</div>
     <h2 style="margin:18px 0 10px;font-size:18px">${esc(fmtLong(M.day))} <span class="muted small" style="font-weight:400">${cards.filter(x=>!x.leg).length} audit${cards.filter(x=>!x.leg).length===1?"":"s"}${closed(M.day) ? (cards.length ? " · day closed" : "") : (()=>{ const un = cards.reduce((a,x)=>a+unmappedOf(x.t),0); return un?` · <b style="color:var(--amber)">${un} item${un===1?"":"s"} not mapped yet</b>`:unwrittenOn(M.day)?' · <b style="color:var(--amber)">not written to Pilot yet</b>':cards.some(x=>x.rows.length)?' · <b style="color:var(--green)">everything mapped</b>':""; })()}</span>
       ${(()=>{ const n = M.sum.filter(r=>r.audit_date===M.day && r.status==="open").reduce((a,r)=>a+r.n,0);
         return n && !closed(M.day)?`<button class="b" id="mclear" style="margin-left:10px;font-size:13px" title="Deletes every unanswered question for this day. Nothing changes in Pilot.">Clear all ${n} unanswered question${n===1?"":"s"}</button>`:""; })()}</h2>
-    <div class="ccards">${cards.map(x=>dashCard(x, today)).join("") || `<div class="muted">No audits on this day.</div>`}</div>
+    ${machineGroups(cards, today) || `<div class="muted">No audits on this day.</div>`}
     </div><div id="mresults"></div>`;
   $("#wkp").onclick = ()=>moveWeek(-7); $("#wkn").onclick = ()=>moveWeek(7);
   $("#wkt").onclick = ()=>{ M.weekStart = mondayOf(todayISO()); M.day = todayISO(); reloadBoard(); };
@@ -2006,6 +2053,7 @@ function cardGroup(i){
   const isMod = lineType(i).src==="MOD Mapping";
   if (lineType(i).src==="Open modifier") return {k:"open_mod", rank:95};   // Dave 12/4: its own label and group
   if (i.kind==="invoice" || typ==="INVOICE") return {k:"invoice", rank:200};   // Dave 12/4: "POS items then invoice items then more POS items" - invoices always last
+  if (i.kind==="fix") return {k:"remap", rank:5};      // Dave 12/29: never mixed in with the lines that are not mapped yet
   if (act==="TRASH" || i.kind==="trash") return {k:"trash", rank:10};
   if (act==="MAP" && typ==="RECIPE") return {k:"recipe_map", rank:50};
   if (act==="BUILD_AND_MAP") return {k:"recipe_build", rank:55};
@@ -2027,7 +2075,8 @@ function cardGroup(i){
   if (i.kind==="fix" && /recipe/i.test(prob+" "+(o.label||""))) return {k:"recipe_change", rank:60};
   return {k:"other", rank:99};
 }
-const GROUP_HEAD = {trash:["Trash","The robot's answer is to trash these"],
+const GROUP_HEAD = {remap:["REMAP","Already mapped in Pilot - the robot asks whether to unmap these and map them differently"],
+  trash:["Trash","The robot's answer is to trash these"],
   serving:["Menu items: standard servings","Map the button to the product at its normal pour"],
   bottle:["Bottles","Map the button to the product as a full bottle"],
   mod_none:["Modifiers: ounces not set","Modifiers where the robot has no pour yet"],
@@ -2260,6 +2309,7 @@ function wireCards(){
 // the front of the reason ("Modifier — ...", "Menu item, $9.00 a sale — ...") moves here; "auto:" is dropped.
 function lineType(i){
   const r = i.reason||"";
+  if (isRemap(i) && isLib(r)) return {src:"REMAP", price:"", why: libBullets(r).map(x=>(x[0]?x[0]+": ":"")+x[1].replace(/\*\*/g,"")).join(" · ")};
   if (isLib(r)){                                   // Dave 11/20 bullet cards: "Line: Menu item, $9.00 a sale · ..."
     const b = libBullets(r), line = (b.find(x=>LINE_LABELS.includes(x[0]))||[,""])[1];
     const lm = line.match(/^(Modifier|Menu item|Open modifier)(, \$[\d,.]+ a sale)?/);
@@ -2271,7 +2321,7 @@ function lineType(i){
   const why = (m ? r.slice(m[0].length) : r).replace(/^auto:\s*/, "").replace(/^Claude:\s*/, "");
   return {src, price: m && m[2] ? m[2].slice(2) : "", why};
 }
-const typeTag = t => `<span class="tag ${t.src==="MOD Mapping"?"amber":t.src==="PMIX Mapping"?"blue":t.src==="Invoice"?"":"red"}">${esc(t.src)}</span>${t.price?`<div class="muted small">${esc(t.price)}</div>`:""}`;
+const typeTag = t => `<span class="tag ${t.src==="MOD Mapping"?"amber":t.src==="PMIX Mapping"?"blue":t.src==="REMAP"?"remap":t.src==="Invoice"?"":"red"}">${esc(t.src)}</span>${t.price?`<div class="muted small">${esc(t.price)}</div>`:""}`;
 // Dave 12/3: "Mapped by the robot tab needs sortability just like the other tabs" - click a header to sort, again to reverse
 const MT_COLS = [
   ["btn","POS button","16%", i=>i.title||""],
